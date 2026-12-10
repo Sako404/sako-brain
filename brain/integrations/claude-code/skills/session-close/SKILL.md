@@ -1,6 +1,6 @@
 ---
 name: session-close
-description: Close out a work session — save all durable project/session state to canonical SAKO Brain, write the Brain handoff, check every repo touched this session, and report status. Use on any clear closure signal — "session close", "wrap up for today", "close the session", or the explicit /session-close command.
+description: Close out a work session — save all durable project/session state to canonical SAKO Brain, write the Brain handoff, check every repo touched this session, stop the temporary processes this session started, and report status. Use on any clear closure signal — "session close", "wrap up for today", "close the session", or the explicit /session-close command.
 ---
 
 # /session-close
@@ -96,6 +96,49 @@ not just that it started). If none is named, do not invent one: list
 these repos in the closing report's GIT STATUS as "no remote, no
 off-machine copy of today's commits".
 
+## 4c. Stop what this session started
+
+A preview server left running keeps serving files after everyone has
+forgotten it. Before closing, account for everything this session started:
+
+- **Processes and ports.** List listeners (`ss -ltnp` on Linux,
+  `lsof -iTCP -sTCP:LISTEN -P` on macOS) and background jobs. A process is
+  this session's own only with proof: this conversation started it, or it
+  carries this session's id. Claude Code puts `CLAUDE_CODE_SESSION_ID` in the
+  environment of what it starts, so on Linux this names own listeners without
+  printing anyone's environment:
+
+  ```bash
+  for pid in $(ss -ltnpH | grep -oP 'pid=\K[0-9]+' | sort -u); do
+    tr '\0' '\n' < /proc/$pid/environ 2>/dev/null |
+      grep -qx "CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:?not set}" &&
+      ps -o pid=,lstart=,args= -p $pid
+  done
+  ```
+
+  Check the pid, start time and command again right before stopping it: pids
+  get reused. Stop own temporary processes, then confirm the port is free.
+- **Everyone else's.** Never stop a process whose owner or purpose is not
+  established, another agent's included. List it and ask.
+- **Keeping one running** needs the user's explicit yes in this session, with
+  what it is for and when it ends. Put it in the handoff.
+- **Temporary environments.** Containers, virtual machines, preview
+  deployments, worktrees and tunnels this session created: same rule. Remove
+  nothing that holds uncommitted work.
+- **Temporary permissions.** Grants, allow rules, tokens or firewall openings
+  added for this session: name each one. Withdraw only those the user said
+  were temporary.
+- **Unfinished operations.** Open pull requests, running builds or
+  deployments, half-applied changes: report them.
+
+Stopping a process does not delete its files. Leave directories alone unless
+the user asks. If something of this session's own cannot be stopped or
+identified, say so; it does not block the close, but it is not "clean".
+
+While working, start preview and demo servers on loopback only, never on all
+interfaces (`python3 -m http.server --bind localhost`, `--host localhost`).
+Anything wider needs the user's yes first.
+
 ## 5. Commit only complete, in-scope work
 
 If something is finished, tested, and within the scope of what was asked —
@@ -158,6 +201,8 @@ End with a short status block:
 BRAIN SAVED       — what was written/updated, confirmed read back
 GIT STATUS        — per repo: clean, or exactly what's uncommitted and why;
                     for a repo with no remote, whether today's commits were backed up
+PROCESSES         — own processes and ports: stopped, or kept with the user's
+                    yes (what for, until when); others seen, not touched
 HANDOFF           — which project(s), new or appended
 OPEN ITEMS        — genuinely open/deferred, not busywork
 OPEN NOTES        — N waiting (`brain list --status open`), titles if ≤ 5
