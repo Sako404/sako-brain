@@ -103,21 +103,40 @@ forgotten it. Before closing, account for everything this session started:
 
 - **Processes and ports.** List listeners (`ss -ltnp` on Linux,
   `lsof -iTCP -sTCP:LISTEN -P` on macOS) and background jobs. A process is
-  this session's own only with proof: this conversation started it, or it
-  carries this session's id. Claude Code puts `CLAUDE_CODE_SESSION_ID` in the
-  environment of what it starts, so on Linux this names own listeners without
-  printing anyone's environment:
+  this session's own only with proof: this conversation started it and noted
+  its pid and start time, or it carries this session's id. Claude Code puts
+  `CLAUDE_CODE_SESSION_ID` in the environment of what it starts.
+
+  On Linux, stop a process only with the script below, given the pids to
+  check. A pid can be reused between a check and a `kill`; the script first
+  pins the process, checks its session id, then signals the pinned process, so
+  it cannot hit a newer one that got the same number. With `--stop` left out
+  it only reports.
 
   ```bash
-  for pid in $(ss -ltnpH | grep -oP 'pid=\K[0-9]+' | sort -u); do
-    tr '\0' '\n' < /proc/$pid/environ 2>/dev/null |
-      grep -qx "CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:?not set}" &&
-      ps -o pid=,lstart=,args= -p $pid
-  done
+  python3 - --stop PID [PID ...] <<'EOF'
+  import os, signal, sys
+  session = os.environ.get("CLAUDE_CODE_SESSION_ID") or sys.exit("no session id: stop nothing")
+  for pid in (int(a) for a in sys.argv[1:] if a != "--stop"):
+      try:
+          pinned = os.pidfd_open(pid)
+          with open(f"/proc/{pid}/environ", "rb") as f:
+              own = f"CLAUDE_CODE_SESSION_ID={session}".encode() in f.read().split(b"\0")
+          if own and "--stop" in sys.argv:
+              signal.pidfd_send_signal(pinned, signal.SIGTERM)
+          print(pid, "own" if own else "not proven own: left alone")
+      except OSError as e:
+          print(pid, "left alone:", e.strerror)
+  EOF
   ```
 
-  Check the pid, start time and command again right before stopping it: pids
-  get reused. Stop own temporary processes, then confirm the port is free.
+  Elsewhere, compare the pid, start time and command with what this session
+  noted when it started the process, right before stopping it. Anything
+  that does not match, or was not noted, is not proven own: ask.
+
+  The id proves who started a process, not that nobody else uses it. Leave
+  shared servers (a terminal multiplexer, a build daemon, a database) running
+  unless the user says otherwise. Afterwards confirm the port is free.
 - **Everyone else's.** Never stop a process whose owner or purpose is not
   established, another agent's included. List it and ask.
 - **Keeping one running** needs the user's explicit yes in this session, with

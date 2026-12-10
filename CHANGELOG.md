@@ -11,8 +11,9 @@ command line and configuration format may change between minor versions.
 
 - The `session-close` skill accounts for what the session itself started:
   processes, listening ports, temporary environments and permissions, and
-  unfinished operations. It stops only processes proven to be its own, lists
-  the rest, and asks for preview servers to listen on loopback only. Skill text
+  unfinished operations. It stops only processes proven to be its own, in a
+  way that a reused pid cannot redirect to another process, lists the rest,
+  and asks for preview servers to listen on loopback only. Skill text
   only; no command, schema or permission changes.
 
 ## 0.25.1 — Remote gateway instructions describe how to use expert knowledge notes
