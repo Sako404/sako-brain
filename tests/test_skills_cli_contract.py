@@ -17,7 +17,13 @@ canonical Brain (`BRAIN_LOCAL`, editing vault files directly).
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
 import unittest
 from pathlib import Path
 
@@ -192,6 +198,75 @@ class TestShippedSkillsAreGeneric(unittest.TestCase):
             if m:
                 problems.append(f"{skill_file.name}: possible direct-vault-edit instruction: {m.group(0)!r}")
         self.assertEqual(problems, [], "\n".join(problems))
+
+
+@unittest.skipUnless(hasattr(os, "pidfd_open") and Path("/proc/self/environ").exists(), "needs Linux pidfd")
+class TestSessionCloseStopsOnlyItsOwnProcesses(unittest.TestCase):
+    """Runs the script exactly as session-close/SKILL.md ships it."""
+
+    def setUp(self):
+        text = (SKILLS_DIR / "session-close" / "SKILL.md").read_text(encoding="utf-8")
+        self.script = textwrap.dedent(
+            re.search(r"<<'EOF'\n(.*?)\n *EOF\n", text, re.DOTALL).group(1)
+        )
+
+    def _process(self, session: str | None) -> subprocess.Popen:
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        if session is not None:
+            env["CLAUDE_CODE_SESSION_ID"] = session
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"],
+            env=env, stdout=subprocess.PIPE,
+        )
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        proc.stdout.readline()
+        return proc
+
+    def _run(self, *args, session: str = "mine") -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-", *map(str, args)], input=self.script, text=True, capture_output=True,
+            env={**os.environ, "CLAUDE_CODE_SESSION_ID": session}, timeout=30,
+        )
+
+    def test_stops_own_and_leaves_every_other_process(self):
+        own, other = self._process("mine"), self._process("another")
+        unmarked, similar = self._process(None), self._process("mine-2")
+        result = self._run("--stop", own.pid, other.pid, unmarked.pid, similar.pid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(own.wait(timeout=10), -signal.SIGTERM)
+        for proc in (other, unmarked, similar):
+            self.assertIsNone(proc.poll())
+
+    def test_without_stop_it_only_reports(self):
+        own = self._process("mine")
+        self.assertIn("own", self._run(own.pid).stdout)
+        self.assertIsNone(own.poll())
+
+    def test_no_session_id_stops_nothing(self):
+        unmarked = self._process("")
+        result = self._run("--stop", unmarked.pid, session="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(unmarked.poll())
+
+    def test_a_pid_reused_after_the_check_is_never_signalled(self):
+        """The process is pinned before its id is read. If it exits and its
+        number goes to a newcomer, the signal goes to the dead original."""
+        own, newcomer = self._process("mine"), self._process("another")
+        script = self.script.replace(
+            "        if own and", "        import time; os.kill(pid, 9); time.sleep(0.5); pid = NEWCOMER\n        if own and",
+        ).replace("NEWCOMER", str(newcomer.pid))
+        self.assertIn(str(newcomer.pid), script)
+        reaper = threading.Thread(target=own.wait)
+        reaper.start()
+        result = subprocess.run(
+            [sys.executable, "-", "--stop", str(own.pid)], input=script, text=True, capture_output=True,
+            env={**os.environ, "CLAUDE_CODE_SESSION_ID": "mine"}, timeout=30,
+        )
+        reaper.join()
+        self.assertIn("left alone", result.stdout, result.stderr)
+        self.assertIsNone(newcomer.poll())
 
 
 if __name__ == "__main__":

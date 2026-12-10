@@ -1,6 +1,6 @@
 ---
 name: session-close
-description: Close out a work session — save all durable project/session state to canonical SAKO Brain, write the Brain handoff, check every repo touched this session, and report status. Use on any clear closure signal — "session close", "wrap up for today", "close the session", or the explicit /session-close command.
+description: Close out a work session — save all durable project/session state to canonical SAKO Brain, write the Brain handoff, check every repo touched this session, stop the temporary processes this session started, and report status. Use on any clear closure signal — "session close", "wrap up for today", "close the session", or the explicit /session-close command.
 ---
 
 # /session-close
@@ -96,6 +96,68 @@ not just that it started). If none is named, do not invent one: list
 these repos in the closing report's GIT STATUS as "no remote, no
 off-machine copy of today's commits".
 
+## 4c. Stop what this session started
+
+A preview server left running keeps serving files after everyone has
+forgotten it. Before closing, account for everything this session started:
+
+- **Processes and ports.** List listeners (`ss -ltnp` on Linux,
+  `lsof -iTCP -sTCP:LISTEN -P` on macOS) and background jobs. A process is
+  this session's own only with proof: this conversation started it and noted
+  its pid and start time, or it carries this session's id. Claude Code puts
+  `CLAUDE_CODE_SESSION_ID` in the environment of what it starts.
+
+  On Linux, stop a process only with the script below, given the pids to
+  check. A pid can be reused between a check and a `kill`; the script first
+  pins the process, checks its session id, then signals the pinned process, so
+  it cannot hit a newer one that got the same number. With `--stop` left out
+  it only reports.
+
+  ```bash
+  python3 - --stop PID [PID ...] <<'EOF'
+  import os, signal, sys
+  session = os.environ.get("CLAUDE_CODE_SESSION_ID") or sys.exit("no session id: stop nothing")
+  for pid in (int(a) for a in sys.argv[1:] if a != "--stop"):
+      try:
+          pinned = os.pidfd_open(pid)
+          with open(f"/proc/{pid}/environ", "rb") as f:
+              own = f"CLAUDE_CODE_SESSION_ID={session}".encode() in f.read().split(b"\0")
+          if own and "--stop" in sys.argv:
+              signal.pidfd_send_signal(pinned, signal.SIGTERM)
+          print(pid, "own" if own else "not proven own: left alone")
+      except OSError as e:
+          print(pid, "left alone:", e.strerror)
+  EOF
+  ```
+
+  Elsewhere, compare the pid, start time and command with what this session
+  noted when it started the process, right before stopping it. Anything
+  that does not match, or was not noted, is not proven own: ask.
+
+  The id proves who started a process, not that nobody else uses it. Leave
+  shared servers (a terminal multiplexer, a build daemon, a database) running
+  unless the user says otherwise. Afterwards confirm the port is free.
+- **Everyone else's.** Never stop a process whose owner or purpose is not
+  established, another agent's included. List it and ask.
+- **Keeping one running** needs the user's explicit yes in this session, with
+  what it is for and when it ends. Put it in the handoff.
+- **Temporary environments.** Containers, virtual machines, preview
+  deployments, worktrees and tunnels this session created: same rule. Remove
+  nothing that holds uncommitted work.
+- **Temporary permissions.** Grants, allow rules, tokens or firewall openings
+  added for this session: name each one. Withdraw only those the user said
+  were temporary.
+- **Unfinished operations.** Open pull requests, running builds or
+  deployments, half-applied changes: report them.
+
+Stopping a process does not delete its files. Leave directories alone unless
+the user asks. If something of this session's own cannot be stopped or
+identified, say so; it does not block the close, but it is not "clean".
+
+While working, start preview and demo servers on loopback only, never on all
+interfaces (`python3 -m http.server --bind localhost`, `--host localhost`).
+Anything wider needs the user's yes first.
+
 ## 5. Commit only complete, in-scope work
 
 If something is finished, tested, and within the scope of what was asked —
@@ -158,6 +220,8 @@ End with a short status block:
 BRAIN SAVED       — what was written/updated, confirmed read back
 GIT STATUS        — per repo: clean, or exactly what's uncommitted and why;
                     for a repo with no remote, whether today's commits were backed up
+PROCESSES         — own processes and ports: stopped, or kept with the user's
+                    yes (what for, until when); others seen, not touched
 HANDOFF           — which project(s), new or appended
 OPEN ITEMS        — genuinely open/deferred, not busywork
 OPEN NOTES        — N waiting (`brain list --status open`), titles if ≤ 5
