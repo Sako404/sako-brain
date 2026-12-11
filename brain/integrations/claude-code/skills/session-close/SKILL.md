@@ -144,6 +144,13 @@ forgotten it. Before closing, account for everything this session started:
 - **Temporary environments.** Containers, virtual machines, preview
   deployments, worktrees and tunnels this session created: same rule. Remove
   nothing that holds uncommitted work.
+- **Images, volumes, caches and other stored resources.** Remove only what is
+  proven to be this session's: noted when it was created, assigned by the
+  user, or labelled with the session (`docker build --label
+  session=$CLAUDE_CODE_SESSION_ID`). Having used something is not proof, and a
+  missing name or tag does not mean unused. Name each resource. Anything that
+  selects them by pattern or state (`docker ... prune`, a list piped into
+  `rmi`) needs the user's yes first, with the list of what would go.
 - **Temporary permissions.** Grants, allow rules, tokens or firewall openings
   added for this session: name each one. Withdraw only those the user said
   were temporary.

@@ -13,8 +13,10 @@ command line and configuration format may change between minor versions.
   processes, listening ports, temporary environments and permissions, and
   unfinished operations. It stops only processes proven to be its own, in a
   way that a reused pid cannot redirect to another process, lists the rest,
-  and asks for preview servers to listen on loopback only. Skill text
-  only; no command, schema or permission changes.
+  and asks for preview servers to listen on loopback only. Stored resources
+  such as container images and volumes are removed only when proven to be the
+  session's own, never by a bulk clean-up. Skill text only; no command,
+  schema or permission changes.
 
 ## 0.25.1 — Remote gateway instructions describe how to use expert knowledge notes
 
