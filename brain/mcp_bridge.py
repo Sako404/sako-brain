@@ -434,6 +434,7 @@ def _t_replace_text(a: dict):
         argv += ["--dry-run"]
     if a.get("expected_count") is not None:
         argv += ["--expect-count", str(int(a["expected_count"]))]
+    argv += _confirm_restricted_flag(a)
     # No technical_correction: correcting history is a host-local
     # administrative operation (commandpolicy refuses it over SSH).
     return argv, None

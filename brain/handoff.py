@@ -210,6 +210,8 @@ def _write_locked(config: Config, project_id: str, sections: HandoffSections,
         path.parent.mkdir(parents=True, exist_ok=True)
         new_text = _frontmatter(config, entry.id, entry, today, source, audience) + f"\n# Handoff — {entry.name}\n\n" + new_section
 
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body(path.read_text(encoding="utf-8") if path.exists() else "", new_text)
     path.write_text(new_text, encoding="utf-8")
     indexer.index_note(config, path)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,

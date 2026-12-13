@@ -86,6 +86,11 @@ AGREE = {
     "empty target": "Broken [identity]().",
     "list continuation": "- item\n\n    [x](./a.md)\n",
     "missing values": "[[None]] [x](./undefined.md)",
+    # Only \n, \r\n and \r end a line; U+2028 and friends are text.
+    "line separator is not a line end": "intro\u2028```\n[x](./a.md)\n",
+    "form feed is not a line end": "intro\x0c```\n[x](./a.md)\n",
+    "backtick in a backtick fence's info is not a fence": "```x`\n[x](./a.md)\n",
+    "crlf fence": "```\r\n[x](./a.md)\r\n```\r\n[y](./b.md)\r\n",
 }
 
 # (body, what brain.links finds, why the difference is deliberate)

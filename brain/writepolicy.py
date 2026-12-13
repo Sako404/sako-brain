@@ -92,6 +92,42 @@ def refuse_introduced_invalid_links(before: str, after: str) -> None:
         )
 
 
+def refuse_history_change(before: str, after: str) -> None:
+    """Every `## Archive` section of the body before a write is still an
+    Archive section after it, with its text intact (it may only grow at
+    its end). Checked on the whole body, so an edit next to the section —
+    one that breaks its heading, or opens a code fence above it — cannot
+    switch its protection off for a later edit."""
+    old = [before[a:b].rstrip() for a, b in links_mod.archive_spans(before)]
+    new = [after[a:b].rstrip() for a, b in links_mod.archive_spans(after)]
+    j = 0
+    for section in old:
+        while j < len(new) and not new[j].startswith(section):
+            j += 1
+        if j == len(new):
+            raise WritePolicyError(
+                "refusing to write: the change would alter or hide text in a record's Archive "
+                "section, which is history.", reason="history_changed")
+        j += 1
+
+
+def refuse_unsafe_body(before: str, after: str) -> None:
+    """The checks every write makes on the note body as it will be stored,
+    not on each field alone: fields are joined into one document, and a
+    code fence opened in one field closes in another. `before` is the body
+    as it was ("" for a new note)."""
+    refuse_introduced_invalid_links(before, after)
+    refuse_history_change(before, after)
+
+
+def is_history_record(note) -> bool:
+    """Handoffs and timeline events. Decided by the id, which no write
+    changes, and not only by frontmatter its owner can edit."""
+    note_id = str(note.id or "")
+    return (note_id.startswith(("handoff-", "event-")) or note.type == "event"
+            or "handoff" in note.list_field("tags"))
+
+
 def _secret_hits(text: str) -> list[str]:
     return [label for line in text.splitlines()
             for label, pattern in validate_mod.SECRET_PATTERNS

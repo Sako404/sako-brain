@@ -267,7 +267,7 @@ def tool_update_memory(config: Config, id: str, set_fields: dict | None = None,
 
 def tool_replace_text(config: Config, id: str, old_text: str, new_text: str,
                        if_match: str | None = None, dry_run: bool = False,
-                       expected_count: int = 1) -> dict:
+                       expected_count: int = 1, confirm_restricted: bool = False) -> dict:
     """Thin wrapper over textedit.replace_text() — the exact function
     `brain edit` calls. No new logic: exact match (once by default),
     mandatory if_match for a real write, history refused, links judged on
@@ -276,7 +276,7 @@ def tool_replace_text(config: Config, id: str, old_text: str, new_text: str,
     --technical-correction` in a shell on the vault's own machine)."""
     result = textedit.replace_text(
         config, id, old_text, new_text, if_match=if_match, dry_run=dry_run,
-        expected_count=expected_count,
+        expected_count=expected_count, confirm_restricted=confirm_restricted,
     )
     return textedit.result_payload(config, result, dry_run=dry_run)
 
@@ -662,6 +662,7 @@ TOOLS = {
             "if_match": {"type": "string", "description": "sha256 of the note as last read — required unless dry_run; a dry run returns it"},
             "dry_run": {"type": "boolean", "description": "Return the diff and current sha256; write nothing"},
             "expected_count": {"type": "integer"},
+            "confirm_restricted": {"type": "boolean", "description": "Required to edit a record whose sensitivity is restricted"},
         },
         "required": ["id", "old_text", "new_text"],
     }),

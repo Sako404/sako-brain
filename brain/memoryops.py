@@ -128,6 +128,8 @@ def create_memory(config: Config, type_: str, title: str, text: str = "",
     meta["audience"] = audience or []
 
     note = frontmatter.Note(path=dest, meta=meta, body=_body_for(type_, title, text))
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body("", note.body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
     indexer.index_note(config, dest)

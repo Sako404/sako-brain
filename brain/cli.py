@@ -280,6 +280,7 @@ def cmd_edit(config: Config, args) -> int:
         result = textedit.replace_text(
             config, args.id, args.old, args.new, if_match=args.if_match, dry_run=args.dry_run,
             expected_count=args.expect_count, technical_correction=args.technical_correction,
+            confirm_restricted=args.confirm_restricted,
         )
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1774,6 +1775,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "removes code formatting (backticks) and nothing else; required to touch "
                              "history (handoff, timeline event, Archive section). Keeps the note's "
                              "`updated` date")
+    p_edit.add_argument("--confirm-restricted", action="store_true", dest="confirm_restricted",
+                        help="Required to edit a record whose sensitivity is restricted. Never set "
+                             "this on a caller's behalf.")
     p_edit.add_argument("--json", action="store_true", help="Emit JSON on stdout")
 
     p_update = sub.add_parser("update", help="Update fields and/or append text on an existing note by id")

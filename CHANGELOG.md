@@ -42,7 +42,16 @@ command line and configuration format may change between minor versions.
   `./undefined.md`, `null`, `NaN`). Edits are judged on what they add, so a
   bad link already in a note never blocks an unrelated change or its own
   repair. Accepting a queued memory entry judges its text again under the
-  current rules.
+  current rules, title included. Every write judges the note body as it
+  will be stored, not only each field on its own: a code fence opened in
+  one field and closed in another cannot hide a link from the check, and no
+  write may change or hide the text of an `## Archive` section.
+- Editing a record whose sensitivity is restricted needs the same
+  confirmation as any restricted write (`--confirm-restricted`, MCP
+  `confirm_restricted`), and over the remote gateway the `brain.restricted`
+  scope. Whether a note is history is decided by its id (`handoff-`,
+  `event-`), which no write changes; the title of a handoff or event is
+  not changed in place.
 - A wikilink to a note the caller cannot see is accepted with a warning, on
   every write path: on stderr from the CLI, and as `warnings` in the result
   of every MCP tool (in-process server, bridge and remote gateway alike).

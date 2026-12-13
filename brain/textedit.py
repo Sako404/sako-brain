@@ -57,7 +57,7 @@ from . import writepolicy
 from .paths import Config
 from .update import UpdateError, resolve_write_target
 
-ARCHIVE_HEADING = "## Archive"
+ARCHIVE_HEADING = links_mod.ARCHIVE_HEADING
 REASON_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _UPDATED_LINE_RE = re.compile(r"(?m)^updated:[^\r\n]*")
 
@@ -109,40 +109,12 @@ def _split_raw(raw: str, path: Path) -> tuple[str, str]:
     return raw[: len(raw) - len(note.body)], note.body
 
 
-def _archive_spans(body: str) -> list[tuple[int, int]]:
-    """(start, end) of every `## Archive` section — from its heading to the
-    next level-2 heading or the end of the body. Text after a section (e.g.
-    a later `## Update`) is not history, and a heading inside a fenced code
-    block is not a heading."""
-    spans: list[tuple[int, int]] = []
-    open_at: int | None = None
-    pos = 0
-    for line, in_fence in links_mod._fence_state(body.splitlines(keepends=True)):
-        bare = line.rstrip("\r\n")
-        if not in_fence and bare.startswith("## "):
-            if open_at is not None:
-                spans.append((open_at, pos))
-                open_at = None
-            if bare.rstrip() == ARCHIVE_HEADING:
-                open_at = pos
-        pos += len(line)
-    if open_at is not None:
-        spans.append((open_at, len(body)))
-    return spans
-
-
 def _occurrences(body: str, text: str) -> list[int]:
     out, i = [], body.find(text)
     while i != -1:
         out.append(i)
         i = body.find(text, i + len(text))
     return out
-
-
-def _is_history_record(note: frontmatter.Note) -> bool:
-    note_id = str(note.id or "")
-    tags = note.list_field("tags")
-    return note.type == "event" or note_id.startswith("handoff-") or "handoff" in tags
 
 
 def _technical_change_problem(body: str, new_body: str, starts: list[int],
@@ -215,6 +187,7 @@ def _atomic_write(path: Path, text: str) -> None:
 def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                  if_match: str | None = None, dry_run: bool = False, expected_count: int = 1,
                  technical_correction: str | None = None,
+                 confirm_restricted: bool = False,
                  principal_id: str | None = None) -> EditResult:
     """Replace `old_text` with `new_text` in the body of note `note_id`.
     See the module docstring for every rule. Raises TextEditError,
@@ -259,6 +232,11 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
             raise UpdateError(
                 f"only '{current_owner}' (this record's current owner) may modify it "
                 f"— '{principal_id}' is not permitted")
+        # A restricted record is changed only with the same explicit
+        # confirmation (and, remotely, the brain.restricted scope) as any
+        # other restricted write.
+        writepolicy.require_restricted_confirmation(
+            config, principal_id, str(note.meta.get("sensitivity") or "normal"), confirm_restricted)
         if if_match and if_match != before_hash:
             raise TextEditError(
                 f"the note changed since it was last read (expected {if_match}, current "
@@ -273,8 +251,8 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
 
         starts = _occurrences(body, old_text)
         in_archive = any(st < end and st + len(old_text) > start
-                         for start, end in _archive_spans(body) for st in starts)
-        protected = _is_history_record(note) or in_archive
+                         for start, end in links_mod.archive_spans(body) for st in starts)
+        protected = writepolicy.is_history_record(note) or in_archive
 
         # 6: a project's title is its registry name; changing it here would
         # leave the two disagreeing (update_memory refuses the same thing).
@@ -291,6 +269,22 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                 "this text is history (a handoff, a timeline event, or a record's Archive "
                 "section) and is not edited in place. Nothing was modified.")
         new_body = body.replace(old_text, new_text)
+        # The two checks above look at where the edit is in the body before
+        # it; these look at the result, so an edit that ends exactly at a
+        # protected boundary cannot change what is protected.
+        if note.type == "project":
+            title_after = re.search(r"(?m)^# .*$", new_body)
+            if (title_m.group(0) if title_m else None) != (title_after.group(0) if title_after else None):
+                raise TextEditError(
+                    "a project's title is its name, kept in sync with the registry; change it "
+                    "with `brain project update --name`. Nothing was modified.")
+        if not technical:
+            try:
+                writepolicy.refuse_history_change(body, new_body)
+            except writepolicy.WritePolicyError:
+                raise TextEditError(
+                    "this edit would change or hide a record's Archive section, which is history "
+                    "and is not edited in place. Nothing was modified.") from None
         if technical:
             problem = _technical_change_problem(body, new_body, starts, old_text, new_text)
             if problem:
@@ -316,12 +310,14 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         if dry_run:
             return result
 
-        detail = (f"id={note_id} before={before_hash[:16]} after={after_hash[:16]} "
-                  f"count={count}")
+        # Fixed-length fields first: the audit line cuts detail at 200
+        # characters, and an id can be long.
+        detail = f"before={before_hash[:16]} after={after_hash[:16]} count={count}"
         event = "note.text_replace"
         if technical:
             event = "note.technical_correction"
             detail += f" reason={technical_correction}"
+        detail += f" id={note_id}"
         try:
             # Before the file changes: an edit that cannot be audited is not made.
             audit.log_event(config, event=event, principal_id=principal_id,

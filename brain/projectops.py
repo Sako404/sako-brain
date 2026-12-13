@@ -847,6 +847,8 @@ def _set_project_name_locked(config: Config, project_id: str, new_name: str | No
 
     journal = _Journal()
     try:
+        from . import writepolicy
+        writepolicy.refuse_unsafe_body(note.body, new_body)
         journal.restore_text_of(record_path)
         note.body = new_body
         note.meta["aliases"] = ([a for a in record_aliases if a not in removing]
@@ -1069,6 +1071,7 @@ def _update_section_locked(config: Config, project_id: str, section: str, mode: 
     writepolicy.refuse_introduced_invalid_links(current_block, new_block)
 
     today = dt.date.today().isoformat()
+    old_body = note.body
     note.body = "".join(lines[:start]) + new_block + "".join(lines[end:])
     if mode == "replace" and current_block.strip():
         note.body = _append_to_archive(
@@ -1076,6 +1079,10 @@ def _update_section_locked(config: Config, project_id: str, section: str, mode: 
     if section == CURRENT_STATE_SECTION:
         note.meta["current_state_updated"] = today
     note.meta["updated"] = today
+    # The Archive copy of a replaced block repeats links that were already
+    # there: they count as present before, not as added.
+    writepolicy.refuse_introduced_invalid_links(old_body + "\n\n" + current_block, note.body)
+    writepolicy.refuse_history_change(old_body, note.body)
     path.write_text(frontmatter.render(note), encoding="utf-8")
     indexer.index_note(config, path)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,

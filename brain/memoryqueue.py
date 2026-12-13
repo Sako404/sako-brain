@@ -241,11 +241,14 @@ def accept(config: Config, entry_id: str, title: str | None = None,
             config, config.acting_principal, entry.sensitivity, confirm_restricted)
         # Judged again now, under today's rules: the entry may have been
         # queued before a rule existed (invalid link targets, 2026-12-13).
-        writepolicy.scan_write_text(entry.candidate_fact, title or "", config=config)
+        final_title = title or entry.candidate_fact[:80]
+        # The title actually written: a cut at 80 characters can drop the
+        # closing backtick of a code span and turn a shown link into a real one.
+        writepolicy.scan_write_text(entry.candidate_fact, final_title, config=config)
         dest = capture.capture(
             config,
             type_=_note_type_for_accept(config, entry),
-            title=title or entry.candidate_fact[:80],
+            title=final_title,
             text=entry.candidate_fact,
             people=[x for x in entry.entities if x.startswith("person-")],
             projects=[x for x in entry.entities if x.startswith("project-")],

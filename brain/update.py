@@ -257,6 +257,12 @@ def _update_memory_locked(config: Config, note_id: str, set_fields: dict | None,
             "a note's title is its first heading, not a frontmatter field; change it "
             "with `brain update --title`. Nothing was modified."
         )
+    from . import writepolicy  # local: writepolicy's own imports reach this module
+    old_body = note.body
+    if title is not None and writepolicy.is_history_record(note):
+        raise UpdateError(
+            "this record is history (a handoff or a timeline event); its title is not "
+            "changed in place. Nothing was modified.")
     if title is not None:
         title = title.strip()
         if not title or "\n" in title or "\r" in title:
@@ -274,6 +280,7 @@ def _update_memory_locked(config: Config, note_id: str, set_fields: dict | None,
         stamp = dt.date.today().isoformat()
         note.body = note.body.rstrip("\n") + f"\n\n## Update ({stamp})\n\n{append_text}\n"
 
+    writepolicy.refuse_unsafe_body(old_body, note.body)
     path.write_text(frontmatter.render(note), encoding="utf-8")
     indexer.index_note(config, path)
 

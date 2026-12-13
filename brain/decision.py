@@ -108,6 +108,8 @@ def _create_decision_locked(config: Config, title, context, options, decision, r
         "never edit history in place -->\n"
     )
     note = frontmatter.Note(path=dest, meta=meta, body=body)
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body("", body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
 

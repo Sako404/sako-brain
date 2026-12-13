@@ -118,9 +118,47 @@ def _mask_code_spans(line: str) -> str:
     return "".join(out)
 
 
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
+
+
+def split_lines(text: str, keepends: bool = False) -> list[str]:
+    """Lines as CommonMark sees them: ended only by \\n, \\r\\n or \\r.
+    str.splitlines() also breaks on \\x0b, \\x0c, \\x1c-\\x1e, \\x85,
+    \\u2028 and \\u2029, which a renderer treats as ordinary characters —
+    a fence that only Python sees could hide a link."""
+    lines = _LINE_RE.findall(text)
+    return lines if keepends else [ln.rstrip("\r\n") for ln in lines]
+
+
+ARCHIVE_HEADING = "## Archive"
+
+
+def archive_spans(body: str) -> list[tuple[int, int]]:
+    """(start, end) of every `## Archive` section — from its heading to the
+    next level-2 heading or the end of the body. Text after a section (e.g.
+    a later `## Update`) is not history, and a heading inside a fenced code
+    block is not a heading."""
+    spans: list[tuple[int, int]] = []
+    open_at: int | None = None
+    pos = 0
+    for line, in_fence in _fence_state(split_lines(body, keepends=True)):
+        bare = line.rstrip("\r\n")
+        if not in_fence and bare.startswith("## "):
+            if open_at is not None:
+                spans.append((open_at, pos))
+                open_at = None
+            if bare.rstrip() == ARCHIVE_HEADING:
+                open_at = pos
+        pos += len(line)
+    if open_at is not None:
+        spans.append((open_at, len(body)))
+    return spans
+
+
 def _fence_state(lines):
     """Yield (line, is_code) for each line: True for an opening fence, its
-    content and its closing fence."""
+    content and its closing fence. A backtick fence whose info string holds
+    a backtick is not a fence (CommonMark)."""
     fence: str | None = None
     for line in lines:
         bare = line.rstrip("\r\n")
@@ -131,7 +169,7 @@ def _fence_state(lines):
                 fence = None
             yield line, True
             continue
-        if m:
+        if m and not (m.group(1)[0] == "`" and "`" in bare[m.end():]):
             fence = m.group(1)
             yield line, True
             continue
@@ -143,7 +181,7 @@ def code_mask(body: str) -> list[bool]:
     a code span, delimiters included) — what decides that link syntax
     there is only shown, not linked."""
     mask: list[bool] = []
-    for line, in_fence in _fence_state(body.splitlines(keepends=True)):
+    for line, in_fence in _fence_state(split_lines(body, keepends=True)):
         if in_fence:
             mask.extend([True] * len(line))
             continue
@@ -180,7 +218,7 @@ def _escaped(text: str, pos: int) -> bool:
 
 def iter_links(body: str):
     """Every link in `body`, in order, per the module specification."""
-    for lineno, (line, in_fence) in enumerate(_fence_state(body.splitlines()), start=1):
+    for lineno, (line, in_fence) in enumerate(_fence_state(split_lines(body)), start=1):
         if in_fence:
             continue
         masked = _mask_code_spans(line)

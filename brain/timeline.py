@@ -148,6 +148,8 @@ def _create_event_locked(config: Config, title, valid_from, what_happened, why_i
         f"## Related\n\n{related}\n"
     )
     note = frontmatter.Note(path=dest, meta=meta, body=body)
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body("", body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
 
