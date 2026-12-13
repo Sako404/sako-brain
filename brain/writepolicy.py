@@ -19,6 +19,7 @@ immediately flag anyway.
 """
 from __future__ import annotations
 
+from . import links as links_mod
 from . import rolepolicy
 from . import validate as validate_mod
 from .paths import Config
@@ -52,6 +53,47 @@ def scan_for_secrets(*texts: str) -> None:
                         "Remove/rotate the credential — secrets must never be stored in the Brain.",
                         reason=f"secret_pattern:{label}",
                     )
+
+
+def scan_for_invalid_links(*texts: str) -> None:
+    """Refuse new text that carries a link which can never be valid: an empty
+    target, or a generator's missing-value placeholder (`[[None]]`,
+    `./undefined.md`). Uses the same definition of a link as `brain doctor`
+    (brain.links), so text in code spans is not judged. A well-formed link
+    to a note that does not exist yet is allowed. Use this for text that is
+    entirely new; an edit of existing text uses refuse_introduced_invalid_links."""
+    for text in texts:
+        if not text:
+            continue
+        found = links_mod.invalid_links(text)
+        if found:
+            link, reason = found[0]
+            raise WritePolicyError(
+                f"refusing to write: link {link.raw} is invalid ({reason}). A generated link "
+                "probably lost its target; put the intended note id in, or write the link "
+                "syntax inside backticks if it is only an example.",
+                reason="invalid_link_target",
+            )
+
+
+def refuse_introduced_invalid_links(before: str, after: str) -> None:
+    """The edit form of scan_for_invalid_links: judged only on what the edit
+    adds, so a pre-existing bad link elsewhere in the note never blocks an
+    otherwise valid change (including the change that repairs it)."""
+    found = links_mod.introduced_invalid_links(before, after)
+    if found:
+        link, reason = found[0]
+        raise WritePolicyError(
+            f"refusing to write: the change adds link {link.raw}, which is invalid ({reason}).",
+            reason="invalid_link_target",
+        )
+
+
+def scan_write_text(*texts: str) -> None:
+    """Every check for free text that is new to the Brain: secrets first,
+    then invalid link targets."""
+    scan_for_secrets(*texts)
+    scan_for_invalid_links(*texts)
 
 
 def require_restricted_confirmation(config: Config, principal_id: str, sensitivity: str,

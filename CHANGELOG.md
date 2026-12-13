@@ -18,6 +18,33 @@ command line and configuration format may change between minor versions.
   session's own, never by a bulk clean-up. Skill text only; no command,
   schema or permission changes.
 
+- `brain edit` (MCP: `replace_text`) replaces exact text in one note's body,
+  the first way to correct existing body text in place. The text must occur
+  exactly once unless a count is given; a real write needs `--if-match`, the
+  sha256 of the note as last read, checked under the vault write lock; a dry
+  run shows the diff and returns that hash. The frontmatter is carried over
+  byte for byte. Only the owner may edit, and an id held by two files is
+  refused. Handoffs, timeline events and `## Archive` sections are history:
+  they change only through `--technical-correction <reason-code>`, and then
+  only in escaping, code formatting and Markdown link targets, never in
+  wording. Files are replaced atomically and each edit is audited with both
+  hashes, so the inverse edit restores the original bytes.
+- New text is refused when it carries a link that can never be valid: an
+  empty target, or a generator's missing-value placeholder (`[[None]]`,
+  `./undefined.md`, `null`, `NaN`). A well-formed link to a note that does
+  not exist yet is allowed (`brain edit` reports it as a warning). Edits are
+  judged on what they add, so a bad link already in a note never blocks an
+  unrelated change or its own repair.
+
+### Changed
+
+- `brain doctor` and the write path share one definition of a link
+  (`brain/links.py`). Link syntax inside code spans, fenced code blocks or
+  escaped with a backslash is no longer reported as a broken link. Markdown
+  links with an empty target (`[label]()`), which the previous pattern
+  could not see, are now reported, and placeholder targets are reported with
+  that reason. An unclosed `[[` is plain text.
+
 ## 0.25.1 — Remote gateway instructions describe how to use expert knowledge notes
 
 ### Changed

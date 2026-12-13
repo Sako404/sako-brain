@@ -7,13 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import backup, frontmatter
+from . import links as links_mod
 from . import identity, visibility
 from . import paths as paths_mod
 from .paths import Config
 from .registry import find_duplicates, load_registry
 
-WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)")
-MDLINK_RE = re.compile(r"\]\(([^)]+)\)")
 
 SECRET_PATTERNS = [
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
@@ -105,20 +104,28 @@ def check_project_status_missing(notes) -> list[Problem]:
 
 
 def check_broken_links(notes) -> list[Problem]:
+    """Wikilinks that resolve to no note id and Markdown links to files that
+    do not exist. What counts as a link is defined once, in brain.links, and
+    shared with the write path: link syntax shown inside code, or escaped,
+    is not a link. A target that can never be valid (empty, or a generator's
+    `None` / `undefined`) is reported with that reason."""
     ids = {n.id for n in notes if n.id}
     problems = []
     for n in notes:
-        for m in WIKILINK_RE.finditer(n.body):
-            target = m.group(1).strip()
-            if target and target not in ids:
-                problems.append(Problem("broken_links", f"{n.path}: [[{target}]] does not resolve to any note id"))
-        for m in MDLINK_RE.finditer(n.body):
-            target = m.group(1).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+        for link in links_mod.iter_links(n.body):
+            reason = links_mod.invalid_reason(link)
+            if link.kind == links_mod.WIKILINK:
+                if reason:
+                    problems.append(Problem("broken_links", f"{n.path}: {link.raw} is invalid: {reason}"))
+                elif link.target not in ids:
+                    problems.append(Problem("broken_links", f"{n.path}: [[{link.target}]] does not resolve to any note id"))
                 continue
-            target_path = (n.path.parent / target).resolve()
+            if reason:
+                problems.append(Problem("broken_links", f"{n.path}: {link.raw} is invalid: {reason}"))
+                continue
+            target_path = (n.path.parent / link.target).resolve()
             if not target_path.exists():
-                problems.append(Problem("broken_links", f"{n.path}: link to '{target}' does not exist"))
+                problems.append(Problem("broken_links", f"{n.path}: link to '{link.target}' does not exist"))
     return problems
 
 

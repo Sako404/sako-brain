@@ -36,7 +36,7 @@ READ = frozenset({
     "doctor", "capabilities", "list",
 })
 WRITE = frozenset({
-    "project", "decision", "update", "index", "note", "handoff", "remember",
+    "project", "decision", "update", "edit", "index", "note", "handoff", "remember",
     "memory",
 })
 LOCAL_ONLY = frozenset({"setup", "integration", "init", "remote-gateway"})

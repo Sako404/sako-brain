@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import assistant, audit, backup, capture, context as context_mod, decision as decision_mod, discover, gitops, handoff, identity, indexer, integrity, listing, memoryops, memoryqueue, migrate_stage2, projectops, projectsync, rolepolicy, search, state as state_mod, systemdstatus, timeline, update as update_mod, validate, visibility, writepolicy
 from . import paths
+from . import textedit
 from . import __version__
 from . import init as init_mod
 from .gateway_client import BrainGatewayError
@@ -188,7 +189,7 @@ def cmd_remember(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_for_secrets(args.title, args.text or "")
+    writepolicy.scan_write_text(args.title, args.text or "")
     try:
         dest = capture.capture(
             config, type_=args.type, title=args.title, text=args.text or "",
@@ -251,7 +252,7 @@ def cmd_update(config: Config, args) -> int:
     if "audience" in set_fields:
         rolepolicy.require_audience_allowed(config, config.acting_principal, set_fields["audience"])
     title = getattr(args, "title", None)
-    writepolicy.scan_for_secrets(args.append_text or "", title or "", *(str(v) for v in set_fields.values()))
+    writepolicy.scan_write_text(args.append_text or "", title or "", *(str(v) for v in set_fields.values()))
     try:
         path = update_mod.update_memory(
             config, args.id, set_fields=set_fields or None, append_text=args.append_text, title=title,
@@ -267,6 +268,45 @@ def cmd_update(config: Config, args) -> int:
                           indent=2, ensure_ascii=False))
         return 0
     print(f"Updated {path.relative_to(config.brain_root)}")
+    return 0
+
+
+def cmd_edit(config: Config, args) -> int:
+    """CLI surface over textedit.replace_text() — the exact function the MCP
+    replace_text tool calls. A dry run prints the diff and the note's current
+    sha256, which a real edit must then pass back as --if-match."""
+    try:
+        result = textedit.replace_text(
+            config, args.id, args.old, args.new, if_match=args.if_match, dry_run=args.dry_run,
+            expected_count=args.expect_count, technical_correction=args.technical_correction,
+        )
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    payload = {
+        "id": result.note_id,
+        "path": str(result.path.relative_to(config.brain_root)),
+        "applied": result.applied,
+        "dry_run": args.dry_run,
+        "before_sha256": result.before_sha256,
+        "after_sha256": result.after_sha256,
+        "occurrences": result.occurrences,
+        "protected": result.protected,
+        "warnings": result.warnings,
+        "diff": result.diff,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print(result.diff, end="" if result.diff.endswith("\n") else "\n")
+    for warning in result.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    if result.applied:
+        print(f"Edited {payload['path']}  {result.before_sha256} -> {result.after_sha256}")
+        print(f"To reverse: brain edit {result.note_id} --old <new text> --new <old text> "
+              f"--if-match {result.after_sha256}")
+    else:
+        print(f"Dry run, nothing written. Current sha256 (use as --if-match): {result.before_sha256}")
     return 0
 
 
@@ -345,7 +385,7 @@ def cmd_project_sync(config: Config, project_id: str) -> int:
 
 def cmd_project_create(config: Config, args) -> int:
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_for_secrets(args.name, args.category or "")
+    writepolicy.scan_write_text(args.name, args.category or "")
     try:
         dest = projectops.create_project(
             config, id=args.id, name=args.name, path=args.path, status=args.status,
@@ -400,7 +440,7 @@ def cmd_project_update(config: Config, args) -> int:
     new_name = getattr(args, "name", None)
     add_aliases = getattr(args, "add_alias", None) or []
     remove_aliases = getattr(args, "remove_alias", None) or []
-    writepolicy.scan_for_secrets(args.append_text or "", new_path or "", new_name or "", *add_aliases,
+    writepolicy.scan_write_text(args.append_text or "", new_path or "", new_name or "", *add_aliases,
                                  *(str(v) for v in set_fields.values()))
 
     lines = []
@@ -508,7 +548,7 @@ def cmd_project_update(config: Config, args) -> int:
 
 
 def cmd_project_close(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.summary or "")
+    writepolicy.scan_write_text(args.summary or "")
     try:
         r = projectops.close_project(config, args.id, summary=args.summary or "")
     except projectops.ProjectWriteError as exc:
@@ -558,7 +598,7 @@ def cmd_decision_create(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_for_secrets(args.title, args.context or "", args.options or "",
+    writepolicy.scan_write_text(args.title, args.context or "", args.options or "",
                                   args.decision or "", args.reasoning or "", args.consequences or "")
     try:
         dest = decision_mod.create_decision(
@@ -595,7 +635,7 @@ def cmd_decision_create(config: Config, args) -> int:
 # fact about what can reach it at all.
 
 def cmd_principal_create(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.display_name)
+    writepolicy.scan_write_text(args.display_name)
     try:
         p = identity.create_principal(config, display_name=args.display_name,
                                        kind=args.kind, role=args.role or "",
@@ -634,7 +674,7 @@ def cmd_principal_set_status(config: Config, args) -> int:
 
 
 def cmd_principal_set_role(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.role)
+    writepolicy.scan_write_text(args.role)
     try:
         p = identity.set_principal_role(config, args.id, args.role)
     except identity.IdentityError as exc:
@@ -694,7 +734,7 @@ def cmd_migrate_stage2_owner_principal(config: Config, args) -> int:
 
 
 def cmd_group_create(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.display_name)
+    writepolicy.scan_write_text(args.display_name)
     try:
         g = identity.create_group(config, display_name=args.display_name)
     except identity.IdentityError as exc:
@@ -816,7 +856,7 @@ def cmd_timeline_add(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_for_secrets(args.title, args.what_happened or "", args.why_it_matters or "")
+    writepolicy.scan_write_text(args.title, args.what_happened or "", args.why_it_matters or "")
     try:
         path = timeline.create_event(
             config, title=args.title, valid_from=args.date,
@@ -841,7 +881,7 @@ def cmd_note_create(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_for_secrets(args.title, args.text or "")
+    writepolicy.scan_write_text(args.title, args.text or "")
     try:
         path = memoryops.create_memory(
             config, type_=args.type, title=args.title, text=args.text or "",
@@ -1341,7 +1381,7 @@ def cmd_memory_add(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  args.confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, args.audience)
-    writepolicy.scan_for_secrets(args.fact, args.reason or "")
+    writepolicy.scan_write_text(args.fact, args.reason or "")
     try:
         entry = memoryqueue.add(
             config, candidate_fact=args.fact, entities=args.entities,
@@ -1412,7 +1452,7 @@ def cmd_memory_review(config: Config, args) -> int:
 
 
 def cmd_memory_accept(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.title or "")
+    writepolicy.scan_write_text(args.title or "")
     try:
         entry = memoryqueue.accept(config, args.id, title=args.title,
                                    confirm_restricted=args.confirm_restricted)
@@ -1427,7 +1467,7 @@ def cmd_memory_accept(config: Config, args) -> int:
 
 
 def cmd_memory_reject(config: Config, args) -> int:
-    writepolicy.scan_for_secrets(args.note or "")
+    writepolicy.scan_write_text(args.note or "")
     try:
         entry = memoryqueue.reject(config, args.id, note=args.note or "")
     except memoryqueue.MemoryQueueError as exc:
@@ -1452,7 +1492,7 @@ def cmd_handoff_write(config: Config, args) -> int:
         decisions=payload.get("decisions", []),
     )
     rolepolicy.require_audience_allowed(config, config.acting_principal, payload.get("audience"))
-    writepolicy.scan_for_secrets(sections.attempted, sections.changed, sections.working_state,
+    writepolicy.scan_write_text(sections.attempted, sections.changed, sections.working_state,
                                   sections.unresolved, sections.next_action,
                                   *sections.files_changed, *sections.decisions)
     try:
@@ -1719,6 +1759,23 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Explicit sharing, e.g. 'group:household' or 'principal:ania' "
                                   "(Stage 2) — omit for private (default: owner only)")
     p_remember.add_argument("--json", action="store_true", help="Emit JSON on stdout")
+
+    p_edit = sub.add_parser(
+        "edit", help="Replace exact text in one note's body (dry run first; --if-match required to write)")
+    p_edit.add_argument("id")
+    p_edit.add_argument("--old", required=True, help="Exact text to replace; must occur --expect-count times")
+    p_edit.add_argument("--new", required=True, help="Replacement text (may be empty)")
+    p_edit.add_argument("--if-match", default=None, dest="if_match",
+                        help="sha256 of the note as last read — required unless --dry-run")
+    p_edit.add_argument("--dry-run", action="store_true", dest="dry_run",
+                        help="Show the diff and the current sha256; write nothing")
+    p_edit.add_argument("--expect-count", type=int, default=1, dest="expect_count",
+                        help="How many times --old must occur (default 1); every occurrence is replaced")
+    p_edit.add_argument("--technical-correction", default=None, dest="technical_correction",
+                        metavar="REASON_CODE",
+                        help="Required to touch history (handoff, timeline event, Archive section); "
+                             "only escaping, code formatting and link targets may change")
+    p_edit.add_argument("--json", action="store_true", help="Emit JSON on stdout")
 
     p_update = sub.add_parser("update", help="Update fields and/or append text on an existing note by id")
     p_update.add_argument("id")
@@ -2362,6 +2419,8 @@ def _dispatch(config: Config, args, parser) -> int:
         return cmd_remember(config, args)
     if args.command == "update":
         return cmd_update(config, args)
+    if args.command == "edit":
+        return cmd_edit(config, args)
     if args.command == "projects":
         return cmd_projects(config, args)
     if args.command == "project":

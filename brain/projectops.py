@@ -1065,6 +1065,9 @@ def _update_section_locked(config: Config, project_id: str, section: str, mode: 
         existing = current_block.rstrip("\n")
         new_block = f"{existing}\n\n{content}\n\n" if existing else f"{content}\n\n"
 
+    from . import writepolicy
+    writepolicy.refuse_introduced_invalid_links(current_block, new_block)
+
     today = dt.date.today().isoformat()
     note.body = "".join(lines[:start]) + new_block + "".join(lines[end:])
     if mode == "replace" and current_block.strip():

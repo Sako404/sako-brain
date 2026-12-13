@@ -422,6 +422,19 @@ def _t_update_memory(a: dict):
     return argv, None
 
 
+def _t_replace_text(a: dict):
+    argv = ["edit", a["id"], "--old", a["old_text"], "--new", a["new_text"], "--json"]
+    if a.get("if_match"):
+        argv += ["--if-match", a["if_match"]]
+    if a.get("dry_run"):
+        argv += ["--dry-run"]
+    if a.get("expected_count") is not None:
+        argv += ["--expect-count", str(int(a["expected_count"]))]
+    if a.get("technical_correction"):
+        argv += ["--technical-correction", a["technical_correction"]]
+    return argv, None
+
+
 def _t_create_decision(a: dict):
     argv = ["decision", "create", "--title", a["title"], "--json"]
     for key, flag in (
@@ -535,6 +548,7 @@ TRANSLATORS = {
     "get_project": _t_get_project,
     "search_timeline": _t_search_timeline,
     "update_memory": _t_update_memory,
+    "replace_text": _t_replace_text,
     "create_decision": _t_create_decision,
     "create_project": _t_create_project,
     "close_project": _t_close_project,

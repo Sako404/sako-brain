@@ -38,7 +38,7 @@ READ_TOOLS = frozenset({
 })
 
 WRITE_TOOLS = frozenset({
-    "remember", "update_memory", "queue_memory", "accept_queued_memory",
+    "remember", "update_memory", "replace_text", "queue_memory", "accept_queued_memory",
     "reject_queued_memory", "write_handoff",
     "create_decision", "create_project", "update_project_status",
     "update_project_path", "close_project", "update_project_section", "create_memory_note",

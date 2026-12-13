@@ -47,6 +47,7 @@ from . import listing
 from . import search as search_mod
 from . import state as state_mod
 from . import timeline as timeline_mod
+from . import textedit
 from . import update as update_mod
 from . import rolepolicy
 from . import validate as validate_mod
@@ -124,7 +125,7 @@ def _read_note_text(config: Config, note_id: str) -> str:
     return visibility.read_visible_note_text(config, config.acting_principal, note_id)
 
 
-_scan_for_secrets = writepolicy.scan_for_secrets
+_scan_for_secrets = writepolicy.scan_write_text
 _require_restricted_confirmation = writepolicy.require_restricted_confirmation
 
 
@@ -262,6 +263,27 @@ def tool_update_memory(config: Config, id: str, set_fields: dict | None = None,
     _scan_for_secrets(append_text or "", *(str(v) for v in set_fields.values()))
     path = update_mod.update_memory(config, id, set_fields=set_fields, append_text=append_text)
     return {"updated_path": str(path.relative_to(config.brain_root))}
+
+
+def tool_replace_text(config: Config, id: str, old_text: str, new_text: str,
+                       if_match: str | None = None, dry_run: bool = False,
+                       expected_count: int = 1, technical_correction: str | None = None) -> dict:
+    """Thin wrapper over textedit.replace_text() — the exact function
+    `brain edit` calls. No new logic: exact match (once by default),
+    mandatory if_match for a real write, history protected, links judged
+    on what the edit adds."""
+    result = textedit.replace_text(
+        config, id, old_text, new_text, if_match=if_match, dry_run=dry_run,
+        expected_count=expected_count, technical_correction=technical_correction,
+    )
+    return {
+        "id": result.note_id,
+        "path": str(result.path.relative_to(config.brain_root)),
+        "applied": result.applied, "dry_run": dry_run,
+        "before_sha256": result.before_sha256, "after_sha256": result.after_sha256,
+        "occurrences": result.occurrences, "protected": result.protected,
+        "warnings": result.warnings, "diff": result.diff,
+    }
 
 
 def tool_queue_memory(config: Config, candidate_fact: str, entities: list | None = None,
@@ -498,8 +520,10 @@ def tool_update_project_section(config: Config, id: str, section: str, mode: str
     """Thin wrapper over projectops.update_section() — the exact function
     `brain project section-update` already calls. No new logic. `section`
     is validated against a fixed allowlist server-side; never an arbitrary
-    path or line range."""
-    _scan_for_secrets(content)
+    path or line range. Link targets are judged on what the edit adds, inside
+    update_section, not here: a replace re-sends the section's existing text,
+    and a bad link already there must not block the edit."""
+    writepolicy.scan_for_secrets(content)
     path = projectops.update_section(config, id, section, mode, content, if_match=if_match)
     return {"updated_path": str(path.relative_to(config.brain_root))}
 
@@ -631,6 +655,19 @@ TOOLS = {
             "confirm_restricted": {"type": "boolean", "description": "Required (true) when set_fields.sensitivity='restricted'"},
         },
         "required": ["id"],
+    }),
+    "replace_text": (tool_replace_text, {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "old_text": {"type": "string", "description": "Exact body text to replace; must occur expected_count times (default once)"},
+            "new_text": {"type": "string"},
+            "if_match": {"type": "string", "description": "sha256 of the note as last read — required unless dry_run; a dry run returns it"},
+            "dry_run": {"type": "boolean", "description": "Return the diff and current sha256; write nothing"},
+            "expected_count": {"type": "integer"},
+            "technical_correction": {"type": "string", "description": "Reason code, required to touch history (handoff, timeline event, Archive section); only escaping, code formatting and link targets may change"},
+        },
+        "required": ["id", "old_text", "new_text"],
     }),
     "queue_memory": (tool_queue_memory, {
         "type": "object",
