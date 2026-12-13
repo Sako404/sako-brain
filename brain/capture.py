@@ -100,6 +100,7 @@ def capture(config: Config, type_: str, title: str, text: str = "", tags: list[s
     from . import writepolicy  # local: writepolicy's own imports reach this module
     writepolicy.refuse_unsafe_body("", f"# {title}\n\n{text}\n")
     dest.write_text("\n".join(meta_lines), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, dest, "", f"# {title}\n\n{text}\n")
     indexer.index_note(config, dest)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,
                      **audit.caller_provenance(config),

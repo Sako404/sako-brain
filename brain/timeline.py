@@ -152,6 +152,7 @@ def _create_event_locked(config: Config, title, valid_from, what_happened, why_i
     writepolicy.refuse_unsafe_body("", body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, dest, "", body)
 
     if old_path is not None:
         _mark_superseded(old_path, note_id)

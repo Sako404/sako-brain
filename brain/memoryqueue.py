@@ -173,6 +173,7 @@ def add(config: Config, *, candidate_fact: str, entities: list[str] | None = Non
     )
     with _locked(config):
         entries = _load(config)
+        writepolicy.warn_queued_markdown(candidate_fact, reason)
         entries.append(asdict(entry))
         _save(config, entries)
     return entry
@@ -219,6 +220,7 @@ def reject(config: Config, entry_id: str, note: str = "") -> PendingEntry:
     with _locked(config):
         entries = _load(config)
         e = _find_own_pending(config, entries, entry_id)
+        writepolicy.warn_queued_markdown(note)
         e.update(status="rejected", resolved_at=datetime.now().isoformat(timespec="seconds"),
                  resolved_note=note)
         _save(config, entries)

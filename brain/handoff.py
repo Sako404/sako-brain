@@ -210,9 +210,21 @@ def _write_locked(config: Config, project_id: str, sections: HandoffSections,
         path.parent.mkdir(parents=True, exist_ok=True)
         new_text = _frontmatter(config, entry.id, entry, today, source, audience) + f"\n# Handoff — {entry.name}\n\n" + new_section
 
-    from . import writepolicy
-    writepolicy.refuse_unsafe_body(path.read_text(encoding="utf-8") if path.exists() else "", new_text)
+    from . import writepolicy, links
+    old_text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if old_text and "\n---\n" in old_text[3:]:
+        previous_body = frontmatter.parse_text(old_text, path).body
+        previous_sessions = previous_body.lstrip("\n").partition("\n")[2].lstrip("\n")
+        if previous_sessions:
+            new_body = frontmatter.parse_text(new_text, path).body
+            size = len(previous_sessions)
+            if (not new_body.endswith(previous_sessions) or
+                    links.code_mask(previous_body)[-size:] != links.code_mask(new_body)[-size:]):
+                raise writepolicy.WritePolicyError(
+                    "a new handoff session must not change or hide previous sessions", reason="history_changed")
+    writepolicy.refuse_unsafe_body(old_text, new_text)
     path.write_text(new_text, encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, path, old_text, new_text)
     indexer.index_note(config, path)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,
                      **audit.caller_provenance(config),

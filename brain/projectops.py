@@ -303,6 +303,8 @@ def _create_project_locked(config: Config, id: str, name: str, path: str, status
         "category": category or "", "created": today, "updated": today,
         "aliases": aliases or [],
     })
+    from . import writepolicy
+    writepolicy.warn_unresolved_markdown(config, dest, "", note.body)
     indexer.index_note(config, dest)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,
                      **audit.caller_provenance(config),
@@ -837,6 +839,7 @@ def _set_project_name_locked(config: Config, project_id: str, new_name: str | No
     old_name = entry.name or ""
     name = new_name if new_name is not None else old_name
     new_body = frontmatter.with_title(note.body, name) if new_name is not None else note.body
+    old_body = note.body
     registry_aliases = list(entry.aliases or [])
     record_aliases = note.list_field("aliases")
     added = [a for a in aliases if a not in registry_aliases or a not in record_aliases]
@@ -873,6 +876,7 @@ def _set_project_name_locked(config: Config, project_id: str, new_name: str | No
             f"name change for '{project_id}' failed; {outcome} ({exc}).{suffix}"
         ) from exc
 
+    writepolicy.warn_unresolved_markdown(config, record_path, old_body, new_body)
     index_updated = True
     try:
         indexer.index_note(config, record_path)
@@ -1084,6 +1088,7 @@ def _update_section_locked(config: Config, project_id: str, section: str, mode: 
     writepolicy.refuse_introduced_invalid_links(old_body + "\n\n" + current_block, note.body)
     writepolicy.refuse_history_change(old_body, note.body)
     path.write_text(frontmatter.render(note), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, path, old_body + "\n\n" + current_block, note.body)
     indexer.index_note(config, path)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,
                      **audit.caller_provenance(config),

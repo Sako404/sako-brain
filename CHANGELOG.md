@@ -25,9 +25,12 @@ command line and configuration format may change between minor versions.
   run shows the diff and returns that hash. The frontmatter is never
   searched, and its bytes are kept except `updated`, which a substantive
   edit sets to today. Only the owner may edit, and an id held by two files
-  is refused. The audit record (both hashes) is written before the file is
-  replaced, and an edit that cannot be audited is not made; the file is
-  replaced atomically; an index that could not be updated is reported
+  is refused. A durable audit `.started` record precedes the atomic file
+  replacement; `.completed` confirms it and `.failed` records caught failures
+  with the observed outcome. Phases share an operation id and before/after
+  hash prefixes. A lone `.started` after process death is unresolved: inspect
+  the file hashes before retrying. A confirmation failure after replacement
+  returns `applied: true` and an audit warning. An index that could not be updated is reported
   (`index_updated: false`), never silent.
 - Handoffs, timeline events and every `## Archive` section are history:
   `brain edit` refuses them unless `--technical-correction <reason-code>` is
@@ -36,7 +39,10 @@ command line and configuration format may change between minor versions.
   tool does not offer it). A technical correction may add or remove
   backticks and nothing else; the note keeps every link and the code
   formatting of all other text, and its `updated` date is left alone. The
-  audit log records it as `note.technical_correction` with the reason code.
+  audit log records `note.technical_correction.started/completed/failed`
+  with the reason code. New handoff sessions cannot change the code formatting
+  of earlier sessions. All managed project sections require the existing
+  section-update path, preserving archiving and dates even after a type change.
 - New text is refused when it carries a link that can never be valid: an
   empty target, or a generator's missing-value placeholder (`[[None]]`,
   `./undefined.md`, `null`, `NaN`). Edits are judged on what they add, so a
@@ -57,6 +63,12 @@ command line and configuration format may change between minor versions.
   of every MCP tool (in-process server, bridge and remote gateway alike).
   Warnings are computed only from notes the caller can see, so they never
   reveal that a hidden note exists.
+- Relative Markdown links receive the same visibility-safe warnings at their
+  actual destination, including after filing an inbox note. Queue entries
+  report deferred path resolution; acceptance checks the destination.
+- Secret exemptions compare both pattern and matched value, with multiplicity.
+  An unchanged old match permits unrelated edits; another credential of the
+  same category is refused. Values never enter refusal messages or audit logs.
 - `brain decision create --json` and the `create_decision` tool also return
   the new decision's `id` (`created_path` is unchanged). A caller that read
   a missing `id` wrote `[[None]]` into a record on 2026-12-10.

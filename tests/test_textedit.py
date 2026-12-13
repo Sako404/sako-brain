@@ -284,7 +284,9 @@ class TestHistory(unittest.TestCase):
     def test_archive_section_is_protected_but_text_above_is_not(self):
         p = self.vault.write_note("30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project",
                                   status="active",
-                                  body="## Current state\n\nNow [[a]].\n\n## Archive\n\nThen [[b]].\n")
+                                  # Managed sections now require section-update; this
+                                  # test exercises ordinary text outside the Archive.
+                                  body="## Notes\n\nNow [[a]].\n\n## Archive\n\nThen [[b]].\n")
         self._edit("project-x", p, "Now [[a]]", "Now `[[a]]`")
         with self.assertRaises(textedit.TextEditError):
             self._edit("project-x", p, "Then [[b]]", "Then `[[b]]`")
@@ -387,7 +389,8 @@ class TestAtomicity(Base):
         self.assertFalse(r.index_updated)
         self.assertTrue(any("brain index" in w for w in r.warnings))
         self.assertIn("1st line", self.path.read_text())
-        self.assertIn("event=note.text_replace ", audit_text(self.config) + " ")
+        self.assertIn("event=note.text_replace.started ", audit_text(self.config))
+        self.assertIn("event=note.text_replace.completed ", audit_text(self.config))
 
 
 def _race(root, state_dir, if_match, new, queue):

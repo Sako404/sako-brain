@@ -29,15 +29,21 @@ purpose:
   introduce an invalid link, and a pre-existing one elsewhere never blocks
   it. Well-formed links to notes the caller cannot see are allowed and
   returned as warnings.
-* The audit record (both hashes) is written before the file is replaced; if
-  it cannot be written, nothing is modified. The file is then replaced
-  atomically (temp file in the same directory, fsync, rename). A failure to
-  update the search index afterwards is reported (`index_updated: false`),
-  never silent.
+* Managed project sections use project section-update, which archives the
+  previous text and maintains its dates; this operation cannot replace them.
+* A durable audit `.started` record precedes the atomic file replace (temp
+  file, fsync, rename), followed by `.completed`. Both share an operation id
+  and before/after hash prefixes. A caught failure records `.failed` with
+  outcome=unchanged/applied/unknown. Process death can leave only `.started`:
+  this is unresolved, NOT success or failure. Compare the current file with
+  the recorded hashes; a match to neither needs operator review, never an
+  automatic retry or rollback. A confirmation-log failure after replacement
+  returns applied=true with a warning. Index failures are also reported.
 * Reversal: the inverse edit with the after-hash as if_match — refused where
-  it would restore an invalid link. A whole migration is reversed per file
-  by a three-way merge of (current, after, before), which keeps unrelated
-  later changes and stops on a conflict.
+  it would restore an invalid link. A three-way merge can prepare a rollback
+  proposal preserving unrelated changes, but is not an authorised write path.
+  Restoring invalid text or history needs a separately approved recovery
+  procedure; never bypass write policy by writing merged bytes directly.
 """
 from __future__ import annotations
 
@@ -47,6 +53,7 @@ import hashlib
 import os
 import re
 import tempfile
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -256,7 +263,8 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
 
         # 6: a project's title is its registry name; changing it here would
         # leave the two disagreeing (update_memory refuses the same thing).
-        if note.type == "project":
+        project_record = writepolicy.is_project_record(config, note)
+        if project_record:
             title_m = re.search(r"(?m)^# .*$", body)
             if title_m and any(st < title_m.end() and st + len(old_text) > title_m.start()
                                for st in starts):
@@ -272,7 +280,7 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         # The two checks above look at where the edit is in the body before
         # it; these look at the result, so an edit that ends exactly at a
         # protected boundary cannot change what is protected.
-        if note.type == "project":
+        if project_record:
             title_after = re.search(r"(?m)^# .*$", new_body)
             if (title_m.group(0) if title_m else None) != (title_after.group(0) if title_after else None):
                 raise TextEditError(
@@ -291,13 +299,12 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                 raise TextEditError(f"not a technical correction: {problem}. Nothing was modified.")
         writepolicy.refuse_introduced_secrets(body, new_body)
         writepolicy.refuse_introduced_invalid_links(body, new_body)
-        added = links_mod.introduced_links(body, new_body)
-        warnings = []
-        if added:
-            ids, visible_paths = writepolicy.visible_note_index(config, principal_id)
-            warnings = [f"link on body line {link.line} points at no note you can see"
-                        for link in added
-                        if not _resolves(config, link, path.resolve(), ids, visible_paths)]
+        if project_record:
+            try:
+                writepolicy.refuse_managed_sections_change(body, new_body)
+            except writepolicy.WritePolicyError as exc:
+                raise TextEditError(str(exc) + ". Nothing was modified.") from None
+        warnings = writepolicy.unresolved_link_warnings(config, principal_id, path, body, new_body)
         after_raw = (prefix if technical else _bump_updated(prefix)) + new_body
         after_hash = sha256_text(after_raw)
         diff = "".join(difflib.unified_diff(
@@ -312,7 +319,7 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
 
         # Fixed-length fields first: the audit line cuts detail at 200
         # characters, and an id can be long.
-        detail = f"before={before_hash[:16]} after={after_hash[:16]} count={count}"
+        detail = f"before={before_hash[:16]} after={after_hash[:16]} count={count} op={uuid.uuid4().hex}"
         event = "note.text_replace"
         if technical:
             event = "note.technical_correction"
@@ -320,7 +327,7 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         detail += f" id={note_id}"
         try:
             # Before the file changes: an edit that cannot be audited is not made.
-            audit.log_event(config, event=event, principal_id=principal_id,
+            audit.log_event(config, event=event + ".started", principal_id=principal_id,
                             **audit.caller_provenance(config), detail=detail, strict=True)
         except OSError as exc:
             raise TextEditError(
@@ -329,10 +336,28 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         try:
             _atomic_write(path, after_raw)
         except BaseException:
+            # An exception can occur after rename too. Never equate failure with
+            # an unchanged file; a pending started event after process death is
+            # classified by comparing the file to its before/after hashes.
+            try:
+                actual = hashlib.sha256(path.read_bytes()).hexdigest()
+                outcome = "applied" if actual == after_hash else "unchanged" if actual == before_hash else "unknown"
+            except OSError:
+                outcome = "unknown"
             audit.log_event(config, event=event + ".failed", principal_id=principal_id,
-                            **audit.caller_provenance(config), detail=detail)
+                            **audit.caller_provenance(config), detail=f"outcome={outcome} {detail}")
             raise
         result.applied = True
+        try:
+            audit.log_event(config, event=event + ".completed", principal_id=principal_id,
+                            **audit.caller_provenance(config), detail=detail, strict=True)
+        except OSError:
+            # The file is already committed. Do not claim refusal or retry the edit.
+            audit.log_event(config, event=event + ".failed", principal_id=principal_id,
+                            **audit.caller_provenance(config),
+                            detail=f"outcome=applied phase=confirmation {detail}")
+            result.warnings.append("the note was changed, but audit completion could not be "
+                                   "confirmed; inspect the started event and file hashes before retrying")
         try:
             indexer.index_note(config, path)
             result.index_updated = True
@@ -348,14 +373,4 @@ def _resolves(config: Config, link: links_mod.Link, path: Path,
     is resolved purely as a path: nothing outside the vault, and nothing in
     it that is not a visible note, is ever looked up on disk — the answer
     must not tell a caller whether some file exists."""
-    if link.kind == links_mod.WIKILINK:
-        return link.target in ids
-    target = (path.parent / link.target.split("#", 1)[0])
-    try:
-        resolved = Path(os.path.normpath(target))
-    except (OSError, ValueError):
-        return False
-    root = Path(os.path.normpath(config.brain_root.resolve()))
-    if root not in resolved.parents:
-        return False
-    return resolved in visible_paths
+    return writepolicy.link_resolves(config, link, path, ids, visible_paths)

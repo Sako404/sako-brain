@@ -20,7 +20,9 @@ immediately flag anyway.
 from __future__ import annotations
 
 import contextvars
+import os
 import sys
+from pathlib import Path
 
 from . import links as links_mod
 from . import rolepolicy
@@ -128,10 +130,18 @@ def is_history_record(note) -> bool:
             or "handoff" in note.list_field("tags"))
 
 
-def _secret_hits(text: str) -> list[str]:
-    return [label for line in text.splitlines()
+def is_project_record(config: Config, note) -> bool:
+    """A mutable type field must not disable a registered project's protection."""
+    from .registry import load_registry
+    return (note.type == "project" or str(note.id or "").startswith("project-")
+            or any(entry.id == note.id for entry in load_registry(config)))
+
+
+def _secret_hits(text: str) -> list[tuple[str, str]]:
+    # Values stay in memory only. Neither refusals nor audit detail contain them.
+    return [(label, match.group(0)) for line in text.splitlines()
             for label, pattern in validate_mod.SECRET_PATTERNS
-            for _ in pattern.finditer(line)]
+            for match in pattern.finditer(line)]
 
 
 def refuse_introduced_secrets(before: str, after: str) -> None:
@@ -140,10 +150,11 @@ def refuse_introduced_secrets(before: str, after: str) -> None:
     already present before (which doctor reports) does not block the edit."""
     from collections import Counter
     remaining = Counter(_secret_hits(before))
-    for label in _secret_hits(after):
-        if remaining[label] > 0:
-            remaining[label] -= 1
+    for hit in _secret_hits(after):
+        if remaining[hit] > 0:
+            remaining[hit] -= 1
             continue
+        label = hit[0]
         raise WritePolicyError(
             f"refusing to write: the change would leave a possible {label} in the note. "
             "Remove/rotate the credential — secrets must never be stored in the Brain.",
@@ -196,6 +207,71 @@ def visible_note_index(config: Config, principal_id: str):
             ids.add(note.id)
             paths.add(p.resolve())
     return ids, paths
+
+
+def link_resolves(config: Config, link: links_mod.Link, path: Path,
+                  ids: set[str], visible_paths: set[Path]) -> bool:
+    """Resolve against visible notes only, without probing a target on disk."""
+    if link.kind == links_mod.WIKILINK:
+        return link.target in ids
+    target = Path(os.path.normpath(path.parent / link.target.split("#", 1)[0]))
+    root = config.brain_root.resolve()
+    return root in target.parents and target in visible_paths
+
+
+def unresolved_link_warnings(config: Config, principal_id: str, path: Path,
+                             before: str, after: str, *, markdown_only: bool = False) -> list[str]:
+    added = [link for link in links_mod.introduced_links(before, after)
+             if not markdown_only or link.kind == links_mod.MDLINK]
+    if not added:
+        return []
+    ids, paths = visible_note_index(config, principal_id)
+    return [f"link on body line {link.line} points at no note you can see"
+            for link in added if not link_resolves(config, link, path.resolve(), ids, paths)]
+
+
+def warn_unresolved_markdown(config: Config, path: Path, before: str, after: str,
+                             principal_id: str | None = None) -> None:
+    """Called where the final note location and assembled body are known.
+    CLI stderr and MCP collection share warn(); textedit returns the same messages."""
+    for message in unresolved_link_warnings(config, principal_id or config.acting_principal, path,
+                                             before, after, markdown_only=True):
+        warn(message)
+
+
+def warn_queued_markdown(*texts: str) -> None:
+    """A queue entry has no Markdown destination. Recheck on materialisation."""
+    if any(link.kind == links_mod.MDLINK for text in texts for link in links_mod.iter_links(text)):
+        warn("relative Markdown links cannot be resolved until this queued text is written "
+             "to a note; accepting it checks the actual destination")
+
+
+def refuse_managed_sections_change(before: str, after: str) -> None:
+    """Text edits cannot bypass section-update (including by hiding a heading).
+    Compare every occurrence, so an inserted duplicate cannot shadow a section."""
+    from .projectops import PROJECT_SECTION_ALLOWLIST
+
+    def sections(body, rendered):
+        result = []
+        block = None
+        lines = (links_mod._fence_state(links_mod.split_lines(body, keepends=True)) if rendered
+                 else ((line, False) for line in body.splitlines(keepends=True)))
+        for line, fenced in lines:
+            if not fenced and line.startswith("## "):
+                if block is not None:
+                    result.append("".join(block).rstrip())
+                block = [] if line.rstrip() in {f"## {s}" for s in PROJECT_SECTION_ALLOWLIST} else None
+            if block is not None:
+                block.append(line)
+        if block is not None:
+            result.append("".join(block).rstrip())
+        return result
+
+    # Protect both the rendered structure and projectops' existing line-based reader.
+    if any(sections(before, rendered) != sections(after, rendered) for rendered in (False, True)):
+        raise WritePolicyError("managed project sections must be changed with "
+                               "`brain project section-update`, which preserves history and dates",
+                               reason="managed_section_changed")
 
 
 def warn_unresolved_wikilinks(config: Config, principal_id: str, *texts: str) -> list[str]:

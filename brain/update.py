@@ -258,6 +258,7 @@ def _update_memory_locked(config: Config, note_id: str, set_fields: dict | None,
             "with `brain update --title`. Nothing was modified."
         )
     from . import writepolicy  # local: writepolicy's own imports reach this module
+    project_record = writepolicy.is_project_record(config, note)
     old_body = note.body
     if title is not None and writepolicy.is_history_record(note):
         raise UpdateError(
@@ -281,7 +282,10 @@ def _update_memory_locked(config: Config, note_id: str, set_fields: dict | None,
         note.body = note.body.rstrip("\n") + f"\n\n## Update ({stamp})\n\n{append_text}\n"
 
     writepolicy.refuse_unsafe_body(old_body, note.body)
+    if project_record or writepolicy.is_project_record(config, note):
+        writepolicy.refuse_managed_sections_change(old_body, note.body)
     path.write_text(frontmatter.render(note), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, path, old_body, note.body, principal_id)
     indexer.index_note(config, path)
 
     event = "note.sharing_change" if is_sharing_change else "note.write"
