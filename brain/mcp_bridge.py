@@ -202,7 +202,7 @@ def _run_brain(argv: list[str], *, stdin_data: str | None = None):
     import subprocess
 
     try:
-        return subprocess.run(
+        proc = subprocess.run(
             [_brain_executable(), *argv],
             input=stdin_data,
             capture_output=True,
@@ -210,6 +210,9 @@ def _run_brain(argv: list[str], *, stdin_data: str | None = None):
             env=_clean_env(),
             timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         )
+        if proc.returncode == 0:
+            _collect_stderr_warnings(proc.stderr)
+        return proc
     except subprocess.TimeoutExpired as exc:
         raise BridgeError(
             f"brain {' '.join(argv)} timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s "
@@ -431,8 +434,8 @@ def _t_replace_text(a: dict):
         argv += ["--dry-run"]
     if a.get("expected_count") is not None:
         argv += ["--expect-count", str(int(a["expected_count"]))]
-    if a.get("technical_correction"):
-        argv += ["--technical-correction", a["technical_correction"]]
+    # No technical_correction: correcting history is a host-local
+    # administrative operation (commandpolicy refuses it over SSH).
     return argv, None
 
 
@@ -605,7 +608,37 @@ def _execute_project_context(arguments: dict) -> dict:
     }
 
 
+# Warnings the `brain` subprocesses of the current tool call printed on
+# stderr (writepolicy.warn). Context-local, so concurrent gateway requests
+# never see each other's.
+_CALL_WARNINGS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "bridge_call_warnings", default=None)
+
+
+def _collect_stderr_warnings(stderr: str | None) -> None:
+    bucket = _CALL_WARNINGS.get()
+    if bucket is None or not stderr:
+        return
+    from .writepolicy import WARNING_PREFIX
+    bucket.extend(line[len(WARNING_PREFIX):] for line in stderr.splitlines()
+                  if line.startswith(WARNING_PREFIX))
+
+
 def _execute_tool(name: str, arguments: dict) -> dict:
+    """Run one tool and return its result, with any write warnings the CLI
+    reported added as `warnings` — the same key the in-process server uses."""
+    token = _CALL_WARNINGS.set([])
+    try:
+        result = _execute_tool_core(name, arguments)
+        warnings = list(_CALL_WARNINGS.get() or [])
+    finally:
+        _CALL_WARNINGS.reset(token)
+    if warnings and isinstance(result, dict):
+        result = {**result, "warnings": [*result.get("warnings", []), *warnings]}
+    return result
+
+
+def _execute_tool_core(name: str, arguments: dict) -> dict:
     if name not in TRANSLATORS:
         raise BridgeError(
             f"tool '{name}' is not yet supported by the MCP bridge (subprocess/CLI "

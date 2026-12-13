@@ -22,3 +22,12 @@ entry, not the old title.
    old event is marked `status: superseded` and linked forward, and
    `brain timeline` / `brain state` show it as superseded.
 3. Run `brain index`. Report the created file.
+
+## Links
+
+Write a link only to a note whose id you have. To *mention* link syntax —
+an example, or a broken link you are reporting — put it in backticks
+(`` `[[note-id]]` ``, `` `[label](./file.md)` ``); bare link syntax in prose
+becomes a broken link. A write whose link target is empty or a missing
+value (`None`, `undefined`) is refused; a link to a note nobody can see is
+accepted and returned as a warning — read the warnings.

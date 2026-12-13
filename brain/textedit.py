@@ -6,9 +6,10 @@ Every other write path appends. This one rewrites, so it is narrow on
 purpose:
 
 * The caller names the exact text to replace, and by default it must occur
-  exactly once in the body. The frontmatter is never searched and never
-  rewritten: its bytes are carried over unchanged, so id, owner, audience,
-  sensitivity and dates stay exactly as they were.
+  exactly once in the body. The frontmatter is never searched. Its bytes are
+  carried over unchanged except for the `updated` date, which a substantive
+  edit sets to today and a technical correction leaves alone (decision
+  2026-12-13: a reader can trust `updated` to mean the content changed).
 * `if_match` (sha256 of the whole file as last read) is mandatory for a
   real write and is checked under the vault write lock, so two editors can
   never both apply a change computed from the same old text. A dry run
@@ -16,26 +17,37 @@ purpose:
 * Only the record's owner may edit it (the same resolver and owner check as
   update_memory), and an id claimed by two files is refused.
 * History is protected. A handoff, a timeline event, or text inside a
-  record's `## Archive` section is a record of what was written at the time.
-  Such text changes only as a *technical correction*: the caller must say so
-  and give a short reason code, and the change must not alter what the text
-  says — only escaping, code formatting and Markdown link targets may
-  differ (see _meaning_preserved).
+  record's `## Archive` section is a record of what was written at the time
+  and changes only as a *technical correction*. A technical correction is
+  an administrative operation: it is accepted only from a shell on the
+  vault's own machine (commandpolicy refuses the flag over SSH, the MCP
+  tool does not offer it, and this module refuses it whenever a caller
+  transport is set). It may add or remove backticks and nothing else, and
+  the note as a whole must keep its links and its code formatting outside
+  the edited text (see _technical_change_problem).
 * Link targets are judged on what the edit adds (brain.links): it may not
   introduce an invalid link, and a pre-existing one elsewhere never blocks
-  it. Well-formed links to notes that do not exist are allowed and returned
-  as warnings.
-* The file is replaced atomically (temp file in the same directory, fsync,
-  rename), and every applied edit is audited with both hashes, so it can be
-  reversed by the inverse edit; the vault's own git history covers the rest.
+  it. Well-formed links to notes the caller cannot see are allowed and
+  returned as warnings.
+* The audit record (both hashes) is written before the file is replaced; if
+  it cannot be written, nothing is modified. The file is then replaced
+  atomically (temp file in the same directory, fsync, rename). A failure to
+  update the search index afterwards is reported (`index_updated: false`),
+  never silent.
+* Reversal: the inverse edit with the after-hash as if_match — refused where
+  it would restore an invalid link. A whole migration is reversed per file
+  by a three-way merge of (current, after, before), which keeps unrelated
+  later changes and stops on a conflict.
 """
 from __future__ import annotations
 
+import datetime as dt
 import difflib
 import hashlib
 import os
 import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,7 +59,7 @@ from .update import UpdateError, resolve_write_target
 
 ARCHIVE_HEADING = "## Archive"
 REASON_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-_MD_LINK_TARGET_RE = re.compile(r"\]\([^)\n]*\)")
+_UPDATED_LINE_RE = re.compile(r"(?m)^updated:[^\r\n]*")
 
 
 class TextEditError(UpdateError):
@@ -65,6 +77,22 @@ class EditResult:
     protected: bool
     diff: str
     warnings: list[str] = field(default_factory=list)
+    technical: bool = False
+    index_updated: bool = False
+
+
+def result_payload(config: Config, result: "EditResult", *, dry_run: bool) -> dict:
+    """The one result shape of `brain edit --json` and the replace_text tool."""
+    return {
+        "id": result.note_id,
+        "path": str(result.path.relative_to(config.brain_root)),
+        "applied": result.applied, "dry_run": dry_run,
+        "before_sha256": result.before_sha256, "after_sha256": result.after_sha256,
+        "occurrences": result.occurrences, "protected": result.protected,
+        "technical_correction": result.technical,
+        "index_updated": result.index_updated,
+        "warnings": result.warnings, "diff": result.diff,
+    }
 
 
 def sha256_text(text: str) -> str:
@@ -81,15 +109,26 @@ def _split_raw(raw: str, path: Path) -> tuple[str, str]:
     return raw[: len(raw) - len(note.body)], note.body
 
 
-def _archive_span(body: str) -> tuple[int, int] | None:
-    """(start, end) of the `## Archive` section — from its heading to the next
-    level-2 heading or the end of the body — or None. Text after the section
-    (e.g. a later `## Update`) is not history."""
-    m = re.search(rf"(?m)^{re.escape(ARCHIVE_HEADING)}[ \t]*$", body)
-    if not m:
-        return None
-    nxt = re.search(r"(?m)^## ", body[m.end():])
-    return m.start(), (m.end() + nxt.start()) if nxt else len(body)
+def _archive_spans(body: str) -> list[tuple[int, int]]:
+    """(start, end) of every `## Archive` section — from its heading to the
+    next level-2 heading or the end of the body. Text after a section (e.g.
+    a later `## Update`) is not history, and a heading inside a fenced code
+    block is not a heading."""
+    spans: list[tuple[int, int]] = []
+    open_at: int | None = None
+    pos = 0
+    for line, in_fence in links_mod._fence_state(body.splitlines(keepends=True)):
+        bare = line.rstrip("\r\n")
+        if not in_fence and bare.startswith("## "):
+            if open_at is not None:
+                spans.append((open_at, pos))
+                open_at = None
+            if bare.rstrip() == ARCHIVE_HEADING:
+                open_at = pos
+        pos += len(line)
+    if open_at is not None:
+        spans.append((open_at, len(body)))
+    return spans
 
 
 def _occurrences(body: str, text: str) -> list[int]:
@@ -106,18 +145,43 @@ def _is_history_record(note: frontmatter.Note) -> bool:
     return note.type == "event" or note_id.startswith("handoff-") or "handoff" in tags
 
 
-def _normalise(text: str) -> str:
-    """Text with the presentation-only parts removed: backticks, backslash
-    escapes and Markdown link targets."""
-    text = _MD_LINK_TARGET_RE.sub("]()", text)
-    return text.replace("`", "").replace("\\", "")
+def _technical_change_problem(body: str, new_body: str, starts: list[int],
+                              old_text: str, new_text: str) -> str | None:
+    """Why this edit is not a purely technical correction, or None. A
+    technical correction adds or removes code formatting and nothing else:
+
+    1. old and new text are equal once backticks are removed (no word, no
+       escape, no link target changes);
+    2. the note as a whole gains no link and changes no link target — the
+       links after are a sub-multiset of the links before;
+    3. every character outside the replaced text keeps its code / not-code
+       status, so a new backtick cannot pair with one elsewhere on the line
+       and change how the rest of the note renders."""
+    if old_text.replace("`", "") != new_text.replace("`", ""):
+        return "it may add or remove backticks only; the text itself must stay the same"
+    before = Counter((link.kind, link.target) for link in links_mod.iter_links(body))
+    after = Counter((link.kind, link.target) for link in links_mod.iter_links(new_body))
+    if after - before:
+        return "it would add or retarget a link"
+    mask_before = links_mod.code_mask(body)
+    mask_after = links_mod.code_mask(new_body)
+    delta = len(new_text) - len(old_text)
+    edges = [0] + [st + len(old_text) for st in starts]
+    ends = starts + [len(body)]
+    for k, (a, b) in enumerate(zip(edges, ends)):
+        shift = k * delta
+        if mask_before[a:b] != mask_after[a + shift:b + shift]:
+            return "it would change the code formatting of text outside the edit"
+    return None
 
 
-def _meaning_preserved(old: str, new: str) -> bool:
-    """A technical correction may change how text is marked up, never what
-    it says: equal once backticks, escapes and Markdown link targets are set
-    aside."""
-    return _normalise(old) == _normalise(new)
+def _bump_updated(prefix: str) -> str:
+    """The frontmatter bytes with `updated` set to today, or unchanged when
+    the note has no `updated` line (the prefix is never re-serialised)."""
+    today = dt.date.today().isoformat()
+    if len(_UPDATED_LINE_RE.findall(prefix)) != 1:
+        return prefix
+    return _UPDATED_LINE_RE.sub(f"updated: '{today}'", prefix, count=1)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -168,6 +232,11 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         raise TextEditError(
             "a technical correction needs a short reason code: lowercase letters, digits and "
             "hyphens, at most 40 characters (e.g. 'escape-link-example'). Nothing was modified.")
+    if technical_correction is not None and config.caller_transport:
+        raise writepolicy.WritePolicyError(
+            "a technical correction is a host-local administrative operation: run `brain edit "
+            "--technical-correction` in a shell on the vault's own machine. Nothing was modified.",
+            reason="technical_correction_not_local")
     if not dry_run and not if_match:
         raise TextEditError(
             "if_match is required: pass the sha256 of the note as last read (a dry run "
@@ -202,10 +271,9 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                 f"old text occurs {count} time(s) in the body, expected {expected_count} — "
                 "include more surrounding text to make it unique. Nothing was modified.")
 
-        span = _archive_span(body)
         starts = _occurrences(body, old_text)
-        in_archive = span is not None and any(
-            st < span[1] and st + len(old_text) > span[0] for st in starts)
+        in_archive = any(st < end and st + len(old_text) > start
+                         for start, end in _archive_spans(body) for st in starts)
         protected = _is_history_record(note) or in_archive
 
         # 6: a project's title is its registry name; changing it here would
@@ -217,25 +285,26 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                 raise TextEditError(
                     "a project's title is its name, kept in sync with the registry; change it "
                     "with `brain project update --name`. Nothing was modified.")
-        if protected:
-            if technical_correction is None:
-                raise TextEditError(
-                    "this text is history (a handoff, a timeline event, or a record's Archive "
-                    "section) and is not edited in place. A technical correction that leaves its "
-                    "meaning unchanged needs an explicit reason code. Nothing was modified.")
-            if not _meaning_preserved(old_text, new_text):
-                raise TextEditError(
-                    "a technical correction may change only escaping, code formatting and "
-                    "Markdown link targets, not the words. Nothing was modified.")
-
+        technical = technical_correction is not None
+        if protected and not technical:
+            raise TextEditError(
+                "this text is history (a handoff, a timeline event, or a record's Archive "
+                "section) and is not edited in place. Nothing was modified.")
         new_body = body.replace(old_text, new_text)
+        if technical:
+            problem = _technical_change_problem(body, new_body, starts, old_text, new_text)
+            if problem:
+                raise TextEditError(f"not a technical correction: {problem}. Nothing was modified.")
         writepolicy.refuse_introduced_secrets(body, new_body)
         writepolicy.refuse_introduced_invalid_links(body, new_body)
-        ids, visible_paths = _visible_notes(config, principal_id)
-        warnings = [f"link on body line {link.line} points at no note you can see"
-                    for link in links_mod.introduced_links(body, new_body)
-                    if not _resolves(config, link, path.resolve(), ids, visible_paths)]
-        after_raw = prefix + new_body
+        added = links_mod.introduced_links(body, new_body)
+        warnings = []
+        if added:
+            ids, visible_paths = writepolicy.visible_note_index(config, principal_id)
+            warnings = [f"link on body line {link.line} points at no note you can see"
+                        for link in added
+                        if not _resolves(config, link, path.resolve(), ids, visible_paths)]
+        after_raw = (prefix if technical else _bump_updated(prefix)) + new_body
         after_hash = sha256_text(after_raw)
         diff = "".join(difflib.unified_diff(
             body.splitlines(keepends=True), new_body.splitlines(keepends=True),
@@ -243,38 +312,38 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         result = EditResult(note_id=note_id, path=path, applied=False,
                             before_sha256=before_hash, after_sha256=after_hash,
                             occurrences=count, protected=protected, diff=diff,
-                            warnings=warnings)
+                            warnings=warnings, technical=technical)
         if dry_run:
             return result
 
-        _atomic_write(path, after_raw)
-        indexer.index_note(config, path)
         detail = (f"id={note_id} before={before_hash[:16]} after={after_hash[:16]} "
                   f"count={count}")
         event = "note.text_replace"
-        if protected:
+        if technical:
             event = "note.technical_correction"
             detail += f" reason={technical_correction}"
-        audit.log_event(config, event=event, principal_id=principal_id,
-                        **audit.caller_provenance(config), detail=detail)
-        result.applied = True
-        return result
-
-
-def _visible_notes(config: Config, principal_id: str) -> tuple[set[str], set[Path]]:
-    """Ids and resolved paths of the notes `principal_id` may see. Warnings
-    are computed against these only, so a dry run can never reveal whether a
-    hidden note exists (the same rule read_visible_note_text keeps)."""
-    ids, paths = set(), set()
-    for p in frontmatter.iter_markdown_files(config.brain_root, config.content_dirs):
         try:
-            note = frontmatter.parse_file(p)
-        except frontmatter.FrontmatterError:
-            continue
-        if note.id and visibility.can_view_note(config, principal_id, note):
-            ids.add(note.id)
-            paths.add(p.resolve())
-    return ids, paths
+            # Before the file changes: an edit that cannot be audited is not made.
+            audit.log_event(config, event=event, principal_id=principal_id,
+                            **audit.caller_provenance(config), detail=detail, strict=True)
+        except OSError as exc:
+            raise TextEditError(
+                f"the audit log could not be written ({exc.__class__.__name__}). "
+                "Nothing was modified.") from None
+        try:
+            _atomic_write(path, after_raw)
+        except BaseException:
+            audit.log_event(config, event=event + ".failed", principal_id=principal_id,
+                            **audit.caller_provenance(config), detail=detail)
+            raise
+        result.applied = True
+        try:
+            indexer.index_note(config, path)
+            result.index_updated = True
+        except Exception:  # noqa: BLE001 — the note is written; only the cache is behind
+            result.warnings.append(
+                "the note is correct, but the search index could not be updated — run `brain index`")
+        return result
 
 
 def _resolves(config: Config, link: links_mod.Link, path: Path,

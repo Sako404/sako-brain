@@ -234,3 +234,12 @@ OPEN ITEMS        — genuinely open/deferred, not busywork
 OPEN NOTES        — N waiting (`brain list --status open`), titles if ≤ 5
 SESSION CLOSED    — or "SESSION CLOSE INCOMPLETE: <reason>" per step 0/2
 ```
+
+## Links
+
+Write a link only to a note whose id you have. To *mention* link syntax —
+an example, or a broken link you are reporting — put it in backticks
+(`` `[[note-id]]` ``, `` `[label](./file.md)` ``); bare link syntax in prose
+becomes a broken link. A write whose link target is empty or a missing
+value (`None`, `undefined`) is refused; a link to a note nobody can see is
+accepted and returned as a warning — read the warnings.

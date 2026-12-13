@@ -82,13 +82,28 @@ class TestReplace(Base):
         self.edit("Second line.", "2nd line.", expected_count=2)
         self.assertEqual(self.path.read_text().count("2nd line."), 2)
 
-    def test_frontmatter_is_never_matched_or_rewritten(self):
+    def test_frontmatter_is_never_matched_and_only_updated_changes(self):
         raw = self.path.read_text()
         prefix = raw[: raw.index("# Title")]
         with self.assertRaises(textedit.TextEditError):
             self.edit("knowledge-n", "knowledge-other")  # only in frontmatter
         self.edit("Second line.\nSecond line.", "Lines.")
-        self.assertTrue(self.path.read_text().startswith(prefix))
+        after = self.path.read_text()
+        after_prefix = after[: after.index("# Title")]
+        strip = lambda t: [ln for ln in t.splitlines() if not ln.startswith("updated:")]
+        self.assertEqual(strip(after_prefix), strip(prefix))
+        today = __import__("datetime").date.today().isoformat()
+        self.assertIn(f"updated: '{today}'", after_prefix)
+
+    def test_substantive_edit_sets_updated_technical_keeps_it(self):
+        meta = lambda: str(frontmatter.parse_file(self.path).meta.get("updated"))
+        before = meta()
+        self.assertEqual(before, "2026-01-01")  # fixture date, not today
+        r = self.edit("[[example]]", "`[[example]]`", technical_correction="escape-link-example")
+        self.assertTrue(r.technical)
+        self.assertEqual(meta(), before)
+        self.edit("Second line.\nSecond line.", "Changed words.")
+        self.assertEqual(meta(), __import__("datetime").date.today().isoformat())
 
     def test_crlf_and_mode_are_preserved(self):
         self.path.write_bytes(self.path.read_bytes().replace(b"\n", b"\r\n"))
@@ -98,11 +113,13 @@ class TestReplace(Base):
         self.assertNotIn(b"\n", data.replace(b"\r\n", b""))
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o640)
 
-    def test_inverse_edit_restores_identical_bytes(self):
+    def test_inverse_technical_edit_restores_identical_bytes(self):
         original = self.path.read_bytes()
-        r = self.edit("[[example]]", "`[[example]]`")
-        textedit.replace_text(self.config, "knowledge-n", "`[[example]]`", "[[example]]",
-                              if_match=r.after_sha256)
+        r = self.edit("Second line.\nSecond line.", "Second line.\n`Second` line.",
+                      technical_correction="code-format")
+        textedit.replace_text(self.config, "knowledge-n", "Second line.\n`Second` line.",
+                              "Second line.\nSecond line.", if_match=r.after_sha256,
+                              technical_correction="code-format")
         self.assertEqual(self.path.read_bytes(), original)
 
     def test_audit_records_hashes_without_text(self):
@@ -113,7 +130,8 @@ class TestReplace(Base):
         self.assertNotIn("example", log)
 
     def test_index_follows_the_edit(self):
-        self.edit("Second line.\nSecond line.", "Distinctiveword here.")
+        r = self.edit("Second line.\nSecond line.", "Distinctiveword here.")
+        self.assertTrue(r.index_updated)
         from brain import search
         hits = search.search(self.config, "Distinctiveword")
         self.assertTrue(any("knowledge-n" in str(h) for h in hits))
@@ -164,6 +182,15 @@ class TestLinks(Base):
         self.assertEqual(len(hidden.warnings), 1)
         self.assertEqual(hidden.warnings, absent.warnings)
 
+    def test_markdown_link_warns_only_when_no_visible_note_is_there(self):
+        self.vault.write_note("60_KNOWLEDGE", "other.md", id="knowledge-other", type="knowledge")
+        present = textedit.replace_text(self.config, "knowledge-n", "[[example]]",
+                                        "[o](./other.md)", dry_run=True)
+        absent = textedit.replace_text(self.config, "knowledge-n", "[[example]]",
+                                       "[o](./not-there.md)", dry_run=True)
+        self.assertEqual(present.warnings, [])
+        self.assertEqual(len(absent.warnings), 1)
+
     def test_warnings_never_probe_paths_outside_the_vault(self):
         outside = self.vault.state_dir / "probe.txt"
         outside.parent.mkdir(parents=True, exist_ok=True)
@@ -198,18 +225,61 @@ class TestHistory(unittest.TestCase):
         self.assertIn("event=note.technical_correction", audit_text(self.config))
         self.assertIn("reason=escape-link-example", audit_text(self.config))
 
-    def test_technical_correction_cannot_change_words(self):
-        p = self.vault.write_note("50_TIMELINE", "e.md", id="event-x", type="event",
-                                  body="It happened on Monday.")
+    def _refused_technical(self, body, old, new, expect):
+        p = self.vault.write_note("50_TIMELINE", "e.md", id="event-x", type="event", body=body)
+        before = p.read_bytes()
         with self.assertRaises(textedit.TextEditError) as ctx:
-            self._edit("event-x", p, "Monday", "Tuesday", technical_correction="fix-day")
-        self.assertIn("not the words", str(ctx.exception))
+            self._edit("event-x", p, old, new, technical_correction="fix")
+        self.assertIn(expect, str(ctx.exception))
+        self.assertEqual(p.read_bytes(), before)
 
-    def test_technical_correction_may_change_a_link_target(self):
-        p = self.vault.write_note("50_TIMELINE", "e.md", id="event-x", type="event",
-                                  body="See [notes](./undefined.md).")
-        self._edit("event-x", p, "[notes](./undefined.md)", "[notes](./e.md)",
-                   technical_correction="repair-link-target")
+    def test_technical_correction_cannot_change_words(self):
+        self._refused_technical("It happened on Monday.", "Monday", "Tuesday", "backticks only")
+
+    def test_technical_correction_cannot_change_a_link_target(self):
+        self._refused_technical("See [notes](./undefined.md).", "[notes](./undefined.md)",
+                                "[notes](./e.md)", "backticks only")
+        self._refused_technical("See [notes](./a.md).", "[notes](./a.md)",
+                                "[notes](https://example.invalid)", "backticks only")
+
+    def test_technical_correction_cannot_remove_an_escape(self):
+        self._refused_technical("Shown \\[[b]] here.", "\\[[b]]", "[[b]]", "backticks only")
+
+    def test_technical_correction_cannot_activate_a_link(self):
+        self._refused_technical("Shown `[[b]]` here.", "`[[b]]`", "[[b]]", "add or retarget a link")
+
+    def test_new_backtick_may_not_pair_with_one_elsewhere(self):
+        self._refused_technical("A ` stray and [[b]] then text.", "[[b]] then", "`[[b]]` then",
+                                "code formatting of text outside")
+
+    def test_technical_correction_is_host_local_only(self):
+        p = self.vault.write_note("50_TIMELINE", "e.md", id="event-x", type="event", body="[[a]]")
+        before = p.read_bytes()
+        for transport in ("ssh", "gateway"):
+            remote = dataclasses.replace(self.config, caller_transport=transport)
+            with self.subTest(transport=transport), \
+                    self.assertRaises(writepolicy.WritePolicyError) as ctx:
+                textedit.replace_text(remote, "event-x", "[[a]]", "`[[a]]`", if_match=sha(p),
+                                      technical_correction="escape-example")
+            self.assertEqual(ctx.exception.reason, "technical_correction_not_local")
+        self.assertEqual(p.read_bytes(), before)
+
+    def test_technical_option_is_refused_by_the_dispatcher_in_every_mode(self):
+        for mode in commandpolicy.MODES:
+            for argv in (["edit", "x", "--technical-correction", "r"], ["edit", "x", "--tech=r"],
+                         ["edit", "x", "--old=a", "--t", "r"]):
+                with self.subTest(mode=mode, argv=argv):
+                    self.assertFalse(commandpolicy.is_allowed(mode, argv)[0])
+        self.assertTrue(commandpolicy.is_allowed("write", ["edit", "x", "--old=--technical-correction",
+                                                           "--new=b"])[0])
+
+    def test_mcp_does_not_offer_technical_correction(self):
+        from brain import mcp_bridge
+        _fn, schema = mcp_server.TOOLS["replace_text"]
+        self.assertNotIn("technical_correction", schema["properties"])
+        argv, _ = mcp_bridge._t_replace_text({"id": "x", "old_text": "a", "new_text": "b",
+                                               "technical_correction": "r"})
+        self.assertFalse(any(a.startswith("--t") for a in argv))
 
     def test_archive_section_is_protected_but_text_above_is_not(self):
         p = self.vault.write_note("30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project",
@@ -219,6 +289,16 @@ class TestHistory(unittest.TestCase):
         with self.assertRaises(textedit.TextEditError):
             self._edit("project-x", p, "Then [[b]]", "Then `[[b]]`")
         self._edit("project-x", p, "Then [[b]]", "Then `[[b]]`", technical_correction="escape-example")
+
+    def test_every_archive_section_is_protected_and_fenced_headings_are_not_sections(self):
+        p = self.vault.write_note(
+            "30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project", status="active",
+            body=("## Archive\n\nOne [[a]].\n\n## Notes\n\n```\n## Archive\n```\n\nFree [[c]].\n\n"
+                  "## Archive\n\nTwo [[b]].\n"))
+        self.assertFalse(self._edit("project-x", p, "Free [[c]]", "Free `[[c]]`").protected)
+        for old in ("One [[a]]", "Two [[b]]"):
+            with self.subTest(old=old), self.assertRaises(textedit.TextEditError):
+                self._edit("project-x", p, old, old.replace("[[", "`[[").replace("]]", "]]`"))
 
     def test_text_after_the_archive_section_is_not_history(self):
         p = self.vault.write_note("30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project",
@@ -283,13 +363,31 @@ class TestPermissions(unittest.TestCase):
 
 
 class TestAtomicity(Base):
-    def test_failed_rename_leaves_original_and_no_temp_file(self):
+    def test_failed_rename_leaves_original_no_temp_file_and_an_audit_trace(self):
         before = self.path.read_bytes()
         with patch("brain.textedit.os.replace", side_effect=OSError("disk gone")):
             with self.assertRaises(OSError):
                 self.edit("First", "1st")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual([p.name for p in self.path.parent.iterdir() if p.name.endswith(".tmp")], [])
+        self.assertIn("event=note.text_replace.failed", audit_text(self.config))
+
+    def test_edit_that_cannot_be_audited_is_not_made(self):
+        before = self.path.read_bytes()
+        with patch("brain.audit.open", side_effect=PermissionError("read-only log"), create=True):
+            with self.assertRaises(textedit.TextEditError) as ctx:
+                self.edit("First", "1st")
+        self.assertIn("audit log could not be written", str(ctx.exception))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_index_failure_after_the_write_is_reported_not_silent(self):
+        with patch("brain.textedit.indexer.index_note", side_effect=RuntimeError("db locked")):
+            r = self.edit("First", "1st")
+        self.assertTrue(r.applied)
+        self.assertFalse(r.index_updated)
+        self.assertTrue(any("brain index" in w for w in r.warnings))
+        self.assertIn("1st line", self.path.read_text())
+        self.assertIn("event=note.text_replace ", audit_text(self.config) + " ")
 
 
 def _race(root, state_dir, if_match, new, queue):

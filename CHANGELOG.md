@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
-## Unreleased
+## 0.26.0 — Correct note text in place, and links that can never be valid are refused
 
 ### Added
 
@@ -22,19 +22,38 @@ command line and configuration format may change between minor versions.
   the first way to correct existing body text in place. The text must occur
   exactly once unless a count is given; a real write needs `--if-match`, the
   sha256 of the note as last read, checked under the vault write lock; a dry
-  run shows the diff and returns that hash. The frontmatter is carried over
-  byte for byte. Only the owner may edit, and an id held by two files is
-  refused. Handoffs, timeline events and `## Archive` sections are history:
-  they change only through `--technical-correction <reason-code>`, and then
-  only in escaping, code formatting and Markdown link targets, never in
-  wording. Files are replaced atomically and each edit is audited with both
-  hashes, so the inverse edit restores the original bytes.
+  run shows the diff and returns that hash. The frontmatter is never
+  searched, and its bytes are kept except `updated`, which a substantive
+  edit sets to today. Only the owner may edit, and an id held by two files
+  is refused. The audit record (both hashes) is written before the file is
+  replaced, and an edit that cannot be audited is not made; the file is
+  replaced atomically; an index that could not be updated is reported
+  (`index_updated: false`), never silent.
+- Handoffs, timeline events and every `## Archive` section are history:
+  `brain edit` refuses them unless `--technical-correction <reason-code>` is
+  given, and that option is an administrative one — accepted only in a
+  shell on the vault's own machine (the SSH dispatcher refuses it, the MCP
+  tool does not offer it). A technical correction may add or remove
+  backticks and nothing else; the note keeps every link and the code
+  formatting of all other text, and its `updated` date is left alone. The
+  audit log records it as `note.technical_correction` with the reason code.
 - New text is refused when it carries a link that can never be valid: an
   empty target, or a generator's missing-value placeholder (`[[None]]`,
-  `./undefined.md`, `null`, `NaN`). A well-formed link to a note that does
-  not exist yet is allowed (`brain edit` reports it as a warning). Edits are
-  judged on what they add, so a bad link already in a note never blocks an
-  unrelated change or its own repair.
+  `./undefined.md`, `null`, `NaN`). Edits are judged on what they add, so a
+  bad link already in a note never blocks an unrelated change or its own
+  repair. Accepting a queued memory entry judges its text again under the
+  current rules.
+- A wikilink to a note the caller cannot see is accepted with a warning, on
+  every write path: on stderr from the CLI, and as `warnings` in the result
+  of every MCP tool (in-process server, bridge and remote gateway alike).
+  Warnings are computed only from notes the caller can see, so they never
+  reveal that a hidden note exists.
+- `brain decision create --json` and the `create_decision` tool also return
+  the new decision's `id` (`created_path` is unchanged). A caller that read
+  a missing `id` wrote `[[None]]` into a record on 2026-12-10.
+- Agent guidance (AGENTS template, the Claude Code skills that write, the
+  Codex snippet and the remote gateway's instructions): link only to an id
+  you have; show link syntax in backticks.
 
 ### Changed
 
@@ -43,7 +62,11 @@ command line and configuration format may change between minor versions.
   escaped with a backslash is no longer reported as a broken link. Markdown
   links with an empty target (`[label]()`), which the previous pattern
   could not see, are now reported, and placeholder targets are reported with
-  that reason. An unclosed `[[` is plain text.
+  that reason. An unclosed `[[` is plain text. Link targets written
+  `<like this>`, with a title, percent-encoded or with balanced parentheses
+  are read as CommonMark reads them, and `note.md#section` is checked as
+  `note.md`. The definition is tested against markdown-it-py (a test-only
+  dependency); the known differences are listed in the module.
 
 ## 0.25.1 — Remote gateway instructions describe how to use expert knowledge notes
 

@@ -189,7 +189,7 @@ def cmd_remember(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_write_text(args.title, args.text or "")
+    writepolicy.scan_write_text(args.title, args.text or "", config=config)
     try:
         dest = capture.capture(
             config, type_=args.type, title=args.title, text=args.text or "",
@@ -252,7 +252,8 @@ def cmd_update(config: Config, args) -> int:
     if "audience" in set_fields:
         rolepolicy.require_audience_allowed(config, config.acting_principal, set_fields["audience"])
     title = getattr(args, "title", None)
-    writepolicy.scan_write_text(args.append_text or "", title or "", *(str(v) for v in set_fields.values()))
+    writepolicy.scan_write_text(args.append_text or "", title or "",
+                                *(str(v) for v in set_fields.values()), config=config)
     try:
         path = update_mod.update_memory(
             config, args.id, set_fields=set_fields or None, append_text=args.append_text, title=title,
@@ -283,18 +284,7 @@ def cmd_edit(config: Config, args) -> int:
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    payload = {
-        "id": result.note_id,
-        "path": str(result.path.relative_to(config.brain_root)),
-        "applied": result.applied,
-        "dry_run": args.dry_run,
-        "before_sha256": result.before_sha256,
-        "after_sha256": result.after_sha256,
-        "occurrences": result.occurrences,
-        "protected": result.protected,
-        "warnings": result.warnings,
-        "diff": result.diff,
-    }
+    payload = textedit.result_payload(config, result, dry_run=args.dry_run)
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0
@@ -303,8 +293,11 @@ def cmd_edit(config: Config, args) -> int:
         print(f"Warning: {warning}", file=sys.stderr)
     if result.applied:
         print(f"Edited {payload['path']}  {result.before_sha256} -> {result.after_sha256}")
+        if not result.index_updated:
+            print("WARNING: the note is correct, but the search index could not be updated "
+                  "— run `brain index`.", file=sys.stderr)
         print(f"To reverse: brain edit {result.note_id} --old <new text> --new <old text> "
-              f"--if-match {result.after_sha256}")
+              f"--if-match {result.after_sha256} (refused if it would restore an invalid link)")
     else:
         print(f"Dry run, nothing written. Current sha256 (use as --if-match): {result.before_sha256}")
     return 0
@@ -385,7 +378,7 @@ def cmd_project_sync(config: Config, project_id: str) -> int:
 
 def cmd_project_create(config: Config, args) -> int:
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_write_text(args.name, args.category or "")
+    writepolicy.scan_write_text(args.name, args.category or "", config=config)
     try:
         dest = projectops.create_project(
             config, id=args.id, name=args.name, path=args.path, status=args.status,
@@ -441,7 +434,7 @@ def cmd_project_update(config: Config, args) -> int:
     add_aliases = getattr(args, "add_alias", None) or []
     remove_aliases = getattr(args, "remove_alias", None) or []
     writepolicy.scan_write_text(args.append_text or "", new_path or "", new_name or "", *add_aliases,
-                                 *(str(v) for v in set_fields.values()))
+                                 *(str(v) for v in set_fields.values()), config=config)
 
     lines = []
     status_change = None
@@ -548,7 +541,7 @@ def cmd_project_update(config: Config, args) -> int:
 
 
 def cmd_project_close(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.summary or "")
+    writepolicy.scan_write_text(args.summary or "", config=config)
     try:
         r = projectops.close_project(config, args.id, summary=args.summary or "")
     except projectops.ProjectWriteError as exc:
@@ -586,6 +579,7 @@ def cmd_project_section_update(config: Config, args) -> int:
     except projectops.SectionEditError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    writepolicy.warn_unresolved_wikilinks(config, config.acting_principal, args.content)
     if getattr(args, "json", False):
         print(json.dumps({"updated_path": str(path.relative_to(config.brain_root))},
                           indent=2, ensure_ascii=False))
@@ -599,7 +593,7 @@ def cmd_decision_create(config: Config, args) -> int:
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
     writepolicy.scan_write_text(args.title, args.context or "", args.options or "",
-                                  args.decision or "", args.reasoning or "", args.consequences or "")
+                                  args.decision or "", args.reasoning or "", args.consequences or "", config=config)
     try:
         dest = decision_mod.create_decision(
             config, title=args.title, context=args.context or "", options=args.options or "",
@@ -614,7 +608,10 @@ def cmd_decision_create(config: Config, args) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     if getattr(args, "json", False):
-        print(json.dumps({"created_path": str(dest.relative_to(config.brain_root))},
+        # `id` added 2026-12-13 (a caller read a missing id as None and wrote
+        # [[None]]); `created_path` is unchanged for existing callers.
+        print(json.dumps({"created_path": str(dest.relative_to(config.brain_root)),
+                          "id": decision_mod.created_id(dest)},
                           indent=2, ensure_ascii=False))
         return 0
     print(f"Created {dest.relative_to(config.brain_root)}")
@@ -635,7 +632,7 @@ def cmd_decision_create(config: Config, args) -> int:
 # fact about what can reach it at all.
 
 def cmd_principal_create(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.display_name)
+    writepolicy.scan_write_text(args.display_name, config=config)
     try:
         p = identity.create_principal(config, display_name=args.display_name,
                                        kind=args.kind, role=args.role or "",
@@ -674,7 +671,7 @@ def cmd_principal_set_status(config: Config, args) -> int:
 
 
 def cmd_principal_set_role(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.role)
+    writepolicy.scan_write_text(args.role, config=config)
     try:
         p = identity.set_principal_role(config, args.id, args.role)
     except identity.IdentityError as exc:
@@ -734,7 +731,7 @@ def cmd_migrate_stage2_owner_principal(config: Config, args) -> int:
 
 
 def cmd_group_create(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.display_name)
+    writepolicy.scan_write_text(args.display_name, config=config)
     try:
         g = identity.create_group(config, display_name=args.display_name)
     except identity.IdentityError as exc:
@@ -856,7 +853,7 @@ def cmd_timeline_add(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_write_text(args.title, args.what_happened or "", args.why_it_matters or "")
+    writepolicy.scan_write_text(args.title, args.what_happened or "", args.why_it_matters or "", config=config)
     try:
         path = timeline.create_event(
             config, title=args.title, valid_from=args.date,
@@ -881,7 +878,7 @@ def cmd_note_create(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  getattr(args, "confirm_restricted", False))
     rolepolicy.require_audience_allowed(config, config.acting_principal, getattr(args, "audience", None))
-    writepolicy.scan_write_text(args.title, args.text or "")
+    writepolicy.scan_write_text(args.title, args.text or "", config=config)
     try:
         path = memoryops.create_memory(
             config, type_=args.type, title=args.title, text=args.text or "",
@@ -1381,7 +1378,7 @@ def cmd_memory_add(config: Config, args) -> int:
     writepolicy.require_restricted_confirmation(config, config.acting_principal, args.sensitivity,
                                                  args.confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, args.audience)
-    writepolicy.scan_write_text(args.fact, args.reason or "")
+    writepolicy.scan_write_text(args.fact, args.reason or "", config=config)
     try:
         entry = memoryqueue.add(
             config, candidate_fact=args.fact, entities=args.entities,
@@ -1452,7 +1449,7 @@ def cmd_memory_review(config: Config, args) -> int:
 
 
 def cmd_memory_accept(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.title or "")
+    writepolicy.scan_write_text(args.title or "", config=config)
     try:
         entry = memoryqueue.accept(config, args.id, title=args.title,
                                    confirm_restricted=args.confirm_restricted)
@@ -1467,7 +1464,7 @@ def cmd_memory_accept(config: Config, args) -> int:
 
 
 def cmd_memory_reject(config: Config, args) -> int:
-    writepolicy.scan_write_text(args.note or "")
+    writepolicy.scan_write_text(args.note or "", config=config)
     try:
         entry = memoryqueue.reject(config, args.id, note=args.note or "")
     except memoryqueue.MemoryQueueError as exc:
@@ -1494,7 +1491,7 @@ def cmd_handoff_write(config: Config, args) -> int:
     rolepolicy.require_audience_allowed(config, config.acting_principal, payload.get("audience"))
     writepolicy.scan_write_text(sections.attempted, sections.changed, sections.working_state,
                                   sections.unresolved, sections.next_action,
-                                  *sections.files_changed, *sections.decisions)
+                                  *sections.files_changed, *sections.decisions, config=config)
     try:
         path = handoff.write(config, args.project, sections, source=payload.get("source", "cli"),
                               audience=payload.get("audience"))
@@ -1773,8 +1770,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="How many times --old must occur (default 1); every occurrence is replaced")
     p_edit.add_argument("--technical-correction", default=None, dest="technical_correction",
                         metavar="REASON_CODE",
-                        help="Required to touch history (handoff, timeline event, Archive section); "
-                             "only escaping, code formatting and link targets may change")
+                        help="Host-local only (refused over SSH and MCP). A correction that adds or "
+                             "removes code formatting (backticks) and nothing else; required to touch "
+                             "history (handoff, timeline event, Archive section). Keeps the note's "
+                             "`updated` date")
     p_edit.add_argument("--json", action="store_true", help="Emit JSON on stdout")
 
     p_update = sub.add_parser("update", help="Update fields and/or append text on an existing note by id")

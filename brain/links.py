@@ -7,8 +7,13 @@ Specification (deliberately small, CommonMark-flavoured):
 * A wikilink is `[[target]]`, `[[target|label]]` or `[[target#anchor]]`.
   It must be closed by `]]`; an unclosed `[[` is plain text. `[[#anchor]]`
   points inside the same note and has no note target.
-* A Markdown link is `[label](target)`. Absolute URLs (`http:`, `https:`,
-  `mailto:`) and in-page anchors (`#...`) have no file target.
+* A Markdown link is `[label](target)` or an image `![alt](target)` (a
+  missing image is as broken as a missing note). The label may hold one
+  level of nested brackets; the target may hold one level of balanced
+  parentheses, may be written `<like this>`, may carry a title
+  (`(target "title")`) and is percent-decoded (`a%20b.md` is `a b.md`).
+  Absolute URLs (`http:`, `https:`, `mailto:`, any `scheme://`) and in-page
+  anchors (`#...`) have no file target.
 * Text inside a code span (backtick runs of equal length, as in
   CommonMark) or a fenced code block (``` or ~~~) is never a link. This is
   how a note *shows* link syntax without making a link: `` `[[example]]` ``.
@@ -17,6 +22,14 @@ Specification (deliberately small, CommonMark-flavoured):
 * Indented code blocks are NOT recognised. In notes, four-space indentation
   is overwhelmingly list continuation, and treating it as code would hide
   real links inside nested lists — a missed broken link is the worse error.
+
+Known, deliberate limits (checked against markdown-it-py, a CommonMark
+implementation, by tests/test_links_commonmark.py; on the production vault
+the two agree on every note): reference-style links (`[x][ref]` with a
+`[ref]: target` line), labels spanning two lines, labels nested deeper than
+one level, and links written as raw HTML (`<a href>`) are not recognised;
+text inside an HTML comment is still read. None of these is produced by
+Brain or by the agents writing to it.
 
 A target is *invalid* (as opposed to merely unresolved) when it is empty or
 is the textual rendering of a missing value from a program that generated
@@ -29,6 +42,7 @@ that does not exist yet) and reported by doctor.
 from __future__ import annotations
 
 import re
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -42,8 +56,10 @@ MISSING_VALUE_TOKENS = frozenset({"None", "undefined", "null", "NaN"})
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _WIKILINK_RE = re.compile(r"\[\[([^\]\n]*)\]\]")
-_MDLINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\n]*)\)")
+_MDLINK_RE = re.compile(
+    r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]\(((?:[^()\n]|\([^()\n]*\))*)\)")
 _EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "#")
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 @dataclass(frozen=True)
@@ -54,11 +70,11 @@ class Link:
     raw: str       # the exact source text of the link
 
 
-def _mask_code_spans(line: str) -> str:
-    """Replace every code span (and its backticks) with spaces, keeping
-    offsets. A backtick run with no matching closing run of the same length
-    is literal text, as in CommonMark."""
-    out = list(line)
+def _code_span_ranges(line: str) -> list[tuple[int, int]]:
+    """(start, end) of every code span in `line`, backticks included. A
+    backtick run with no matching closing run of the same length is literal
+    text, as in CommonMark."""
+    spans = []
     i, n = 0, len(line)
     while i < n:
         if line[i] == "\\":
@@ -87,10 +103,68 @@ def _mask_code_spans(line: str) -> str:
         if close == -1:
             i = j
             continue
-        for p in range(i, close + run):
-            out[p] = " "
+        spans.append((i, close + run))
         i = close + run
+    return spans
+
+
+def _mask_code_spans(line: str) -> str:
+    """Replace every code span (and its backticks) with spaces, keeping
+    offsets."""
+    out = list(line)
+    for start, end in _code_span_ranges(line):
+        for p in range(start, end):
+            out[p] = " "
     return "".join(out)
+
+
+def _fence_state(lines):
+    """Yield (line, is_code) for each line: True for an opening fence, its
+    content and its closing fence."""
+    fence: str | None = None
+    for line in lines:
+        bare = line.rstrip("\r\n")
+        m = _FENCE_RE.match(bare)
+        if fence is not None:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not bare.strip().lstrip(fence[0]):
+                fence = None
+            yield line, True
+            continue
+        if m:
+            fence = m.group(1)
+            yield line, True
+            continue
+        yield line, False
+
+
+def code_mask(body: str) -> list[bool]:
+    """For every character of `body`, whether it is code (a fenced block or
+    a code span, delimiters included) — what decides that link syntax
+    there is only shown, not linked."""
+    mask: list[bool] = []
+    for line, in_fence in _fence_state(body.splitlines(keepends=True)):
+        if in_fence:
+            mask.extend([True] * len(line))
+            continue
+        row = [False] * len(line)
+        for start, end in _code_span_ranges(line.rstrip("\r\n")):
+            for p in range(start, end):
+                row[p] = True
+        mask.extend(row)
+    return mask
+
+
+def _md_target(raw: str) -> str:
+    """The file target of a Markdown link destination: `<...>` unwrapped,
+    a trailing title dropped, percent-encoding decoded."""
+    text = raw.strip()
+    if text.startswith("<"):
+        end = text.find(">")
+        text = text[1:end] if end > 0 else text
+    else:
+        text = text.split(None, 1)[0] if text else ""
+    return urllib.parse.unquote(text).strip()
 
 
 def _escaped(text: str, pos: int) -> bool:
@@ -106,16 +180,8 @@ def _escaped(text: str, pos: int) -> bool:
 
 def iter_links(body: str):
     """Every link in `body`, in order, per the module specification."""
-    fence: str | None = None
-    for lineno, line in enumerate(body.splitlines(), start=1):
-        m = _FENCE_RE.match(line)
-        if fence is not None:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
-                    and not line.strip().lstrip(fence[0]):
-                fence = None
-            continue
-        if m:
-            fence = m.group(1)
+    for lineno, (line, in_fence) in enumerate(_fence_state(body.splitlines()), start=1):
+        if in_fence:
             continue
         masked = _mask_code_spans(line)
         wiki_spans = []
@@ -133,8 +199,8 @@ def iter_links(body: str):
                 continue
             if any(s <= mm.start() < e for s, e in wiki_spans):
                 continue
-            target = line[mm.start(2):mm.end(2)].strip()
-            if target.startswith(_EXTERNAL_PREFIXES):
+            target = _md_target(line[mm.start(2):mm.end(2)])
+            if target.startswith(_EXTERNAL_PREFIXES) or _SCHEME_RE.match(target):
                 continue
             yield Link(MDLINK, target, lineno, line[mm.start():mm.end()])
 

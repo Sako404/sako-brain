@@ -123,7 +123,8 @@ def check_broken_links(notes) -> list[Problem]:
             if reason:
                 problems.append(Problem("broken_links", f"{n.path}: {link.raw} is invalid: {reason}"))
                 continue
-            target_path = (n.path.parent / link.target).resolve()
+            # `note.md#section` names a file; the section is not checked.
+            target_path = (n.path.parent / link.target.split("#", 1)[0]).resolve()
             if not target_path.exists():
                 problems.append(Problem("broken_links", f"{n.path}: link to '{link.target}' does not exist"))
     return problems

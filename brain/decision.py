@@ -122,6 +122,12 @@ def _create_decision_locked(config: Config, title, context, options, decision, r
     return dest
 
 
+def created_id(path: Path) -> str:
+    """The id of the decision just written at `path`, read back from its own
+    frontmatter — what a caller links to."""
+    return str(frontmatter.parse_file(path).id)
+
+
 def _mark_superseded(old_path: Path, new_id: str) -> None:
     """Set the old record's status and link forward — never touch the rest
     of its body: history stays intact. Shared by decisions and timeline

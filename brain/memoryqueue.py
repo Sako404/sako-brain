@@ -239,6 +239,9 @@ def accept(config: Config, entry_id: str, title: str | None = None,
         entry = PendingEntry(**e)
         writepolicy.require_restricted_confirmation(
             config, config.acting_principal, entry.sensitivity, confirm_restricted)
+        # Judged again now, under today's rules: the entry may have been
+        # queued before a rule existed (invalid link targets, 2026-12-13).
+        writepolicy.scan_write_text(entry.candidate_fact, title or "", config=config)
         dest = capture.capture(
             config,
             type_=_note_type_for_accept(config, entry),

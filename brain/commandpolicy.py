@@ -54,6 +54,16 @@ READ_ONLY_PAIRS = frozenset({
     ("memory", "pending"), ("memory", "review"),
 })
 
+# Options that turn a WRITE command into an administrative one. Refused over
+# the dispatcher in every mode: they run only in a shell on the vault's own
+# machine, like HOST_ONLY commands. `brain edit --technical-correction`
+# rewrites history (handoffs, timeline events, Archive sections) — the
+# operation of an administrator, not of an agent holding a write key.
+# Matched as argparse matches them, so an abbreviation (`--tech=x`) is
+# refused too; textedit refuses the same option whenever a caller transport
+# is set, so this is the first of two independent checks.
+HOST_ONLY_OPTIONS = {"edit": ("--technical-correction",)}
+
 # Dispatcher modes. `capture` and `status` are deliberately narrower than
 # read: an identity that exists to do one thing gets exactly that thing.
 MODES = {
@@ -71,6 +81,12 @@ def is_allowed(mode: str, argv: list[str]) -> tuple[bool, str]:
         return False, f"(empty) is not an allowed {mode} subcommand"
     top = argv[0]
     pair = tuple(argv[:2]) if len(argv) >= 2 else None
+
+    for option in HOST_ONLY_OPTIONS.get(top, ()):
+        for token in argv[1:]:
+            name = token.split("=", 1)[0]
+            if name.startswith("--") and len(name) > 2 and option.startswith(name):
+                return False, f"'{top} {option}' runs only on the vault's own machine"
 
     if mode == "read" and pair in READ_ONLY_PAIRS:
         return True, ""

@@ -81,6 +81,11 @@ IDs are permanent. If an entity is renamed, keep the `id`, update `aliases`.
 13. Only surface `restricted` information when directly relevant to the task.
 14. When uncertain whether two entities are the same, ask the user or flag the
     ambiguity — never silently merge.
+15. Write a link only to a note you have the id of. To *mention* link syntax
+    (an example, a broken link you are reporting), put it in backticks:
+    `` `[[note-id]]` ``, `` `[label](./file.md)` ``. Bare link syntax in prose
+    becomes a broken link. Never build a link from a value you did not check:
+    a missing id renders as `None` / `undefined`, and the write is refused.
 
 ## Proactive usage (Phase 5A)
 

@@ -28,6 +28,12 @@ client calls it: secret-shaped content is refused outright, and a write \
 marked sensitivity=restricted is refused unless explicitly confirmed. \
 This cannot be bypassed by asking differently.
 
+Links: write [[note-id]] or [label](./file.md) only with an id or path \
+you have actually read from Brain; a missing value written as a link \
+(None, undefined, an empty target) is refused. To mention link syntax \
+without linking, put it in backticks. A link to a note you cannot see is \
+accepted and returned in the result's warnings.
+
 A durable fact the user mentions in passing, without asking for it to be \
 saved, goes to queue_memory for their review rather than remember. \
 Accept or reject a queued entry only when the user says so.

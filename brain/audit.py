@@ -29,9 +29,12 @@ from .paths import Config
 
 def log_event(config: Config, *, event: str, principal_id: str = "", client_id: str = "",
                client_name: str = "", transport: str = "", delegator: str = "",
-               detail: str = "") -> None:
+               detail: str = "", strict: bool = False) -> None:
     """One line per event. Never raises — audit logging must never be the
-    reason a legitimate operation fails, matching `_log_call`'s own rule.
+    reason a legitimate operation fails, matching `_log_call`'s own rule —
+    unless `strict`: then an OSError propagates, for the caller that must not
+    change anything it could not audit (textedit, which rewrites text in
+    place and is reversible only through its audit record).
 
     `client_name` and `delegator` are provenance-only additions (Stage 2
     remote-MCP per-client audit): `client_name` is optional human-readable
@@ -59,7 +62,8 @@ def log_event(config: Config, *, event: str, principal_id: str = "", client_id: 
             fh.write(line + "\n")
         paths_mod.ensure_private_file(log_path)
     except OSError:
-        pass
+        if strict:
+            raise
 
 
 def caller_provenance(config: Config) -> dict:

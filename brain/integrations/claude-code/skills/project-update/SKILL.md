@@ -57,3 +57,12 @@ back to editing the vault directly.**
      link it from the record's "Decisions" section.
 3. Run `brain index`.
 4. Report exactly what changed in the record.
+
+## Links
+
+Write a link only to a note whose id you have. To *mention* link syntax —
+an example, or a broken link you are reporting — put it in backticks
+(`` `[[note-id]]` ``, `` `[label](./file.md)` ``); bare link syntax in prose
+becomes a broken link. A write whose link target is empty or a missing
+value (`None`, `undefined`) is refused; a link to a note nobody can see is
+accepted and returned as a warning — read the warnings.

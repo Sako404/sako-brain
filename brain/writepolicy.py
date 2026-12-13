@@ -19,6 +19,9 @@ immediately flag anyway.
 """
 from __future__ import annotations
 
+import contextvars
+import sys
+
 from . import links as links_mod
 from . import rolepolicy
 from . import validate as validate_mod
@@ -112,11 +115,82 @@ def refuse_introduced_secrets(before: str, after: str) -> None:
         )
 
 
-def scan_write_text(*texts: str) -> None:
+WARNING_PREFIX = "brain: warning: "
+
+# Warnings raised during the current call. The in-process MCP server resets
+# it per tool call and returns what it holds; the CLI prints each warning to
+# stderr as it is raised, which mcp_bridge.py turns back into a `warnings`
+# list — one mechanism, so every surface reports the same warnings.
+_WARNINGS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "brain_write_warnings", default=None)
+
+
+def collect_warnings() -> contextvars.Token:
+    """Start collecting warnings for one call; pass the token to
+    collected_warnings() when the call ends."""
+    return _WARNINGS.set([])
+
+
+def collected_warnings(token: contextvars.Token) -> list[str]:
+    found = list(_WARNINGS.get() or [])
+    _WARNINGS.reset(token)
+    return found
+
+
+def warn(message: str) -> None:
+    """Report a non-blocking problem with a write to its caller."""
+    bucket = _WARNINGS.get()
+    if bucket is not None:
+        bucket.append(message)
+    print(WARNING_PREFIX + message, file=sys.stderr)
+
+
+def visible_note_index(config: Config, principal_id: str):
+    """(ids, resolved paths) of the notes `principal_id` may see. Link
+    warnings are computed against these only, so a write can never reveal
+    whether a hidden note exists (the rule read_visible_note_text keeps)."""
+    from . import frontmatter, visibility
+    ids, paths = set(), set()
+    for p in frontmatter.iter_markdown_files(config.brain_root, config.content_dirs):
+        try:
+            note = frontmatter.parse_file(p)
+        except frontmatter.FrontmatterError:
+            continue
+        if note.id and visibility.can_view_note(config, principal_id, note):
+            ids.add(note.id)
+            paths.add(p.resolve())
+    return ids, paths
+
+
+def warn_unresolved_wikilinks(config: Config, principal_id: str, *texts: str) -> list[str]:
+    """Warn about well-formed wikilinks in new text that point at no note
+    the caller can see. Not a refusal: a note may link to one that does not
+    exist yet (decision 2026-12-13). Markdown links are path-relative, so
+    they are judged only where the note's own location is known (brain
+    edit); a wikilink names an id and means the same thing everywhere."""
+    found = [link for text in texts if text for link in links_mod.iter_links(text)
+             if link.kind == links_mod.WIKILINK]
+    if not found:
+        return []
+    ids, _ = visible_note_index(config, principal_id)
+    messages = []
+    for link in found:
+        if link.target not in ids:
+            message = (f"wikilink [[{link.target}]] points at no note you can see; "
+                       "if it is only an example, put it in backticks")
+            warn(message)
+            messages.append(message)
+    return messages
+
+
+def scan_write_text(*texts: str, config: Config | None = None) -> None:
     """Every check for free text that is new to the Brain: secrets first,
-    then invalid link targets."""
+    then invalid link targets (both refuse), then — when `config` is given —
+    warnings for wikilinks to notes the caller cannot see."""
     scan_for_secrets(*texts)
     scan_for_invalid_links(*texts)
+    if config is not None:
+        warn_unresolved_wikilinks(config, config.acting_principal, *texts)
 
 
 def require_restricted_confirmation(config: Config, principal_id: str, sensitivity: str,

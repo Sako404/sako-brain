@@ -46,8 +46,10 @@ jobs:
         run: python -VV
 
       - name: Install runtime and required gateway test dependencies
+        # markdown-it-py is test-only: tests/test_links_commonmark.py checks
+        # brain.links against it. It is never a runtime dependency.
         run: |
-          python -m pip install --quiet '.[remote-gateway]'
+          python -m pip install --quiet '.[remote-gateway]' 'markdown-it-py>=3'
           python -c 'from brain.remote_gateway.app import create_app; import flask, waitress'
 
       - name: Configure a throwaway git identity for the test runner
