@@ -423,7 +423,8 @@ def _t_update_memory(a: dict):
 
 
 def _t_replace_text(a: dict):
-    argv = ["edit", a["id"], "--old", a["old_text"], "--new", a["new_text"], "--json"]
+    # `--old=` form: argparse would read a value such as "-x" as an option.
+    argv = ["edit", a["id"], f"--old={a['old_text']}", f"--new={a['new_text']}", "--json"]
     if a.get("if_match"):
         argv += ["--if-match", a["if_match"]]
     if a.get("dry_run"):

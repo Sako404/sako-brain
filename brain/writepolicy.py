@@ -69,7 +69,7 @@ def scan_for_invalid_links(*texts: str) -> None:
         if found:
             link, reason = found[0]
             raise WritePolicyError(
-                f"refusing to write: link {link.raw} is invalid ({reason}). A generated link "
+                f"refusing to write: a link on line {link.line} is invalid ({reason}). A generated link "
                 "probably lost its target; put the intended note id in, or write the link "
                 "syntax inside backticks if it is only an example.",
                 reason="invalid_link_target",
@@ -84,8 +84,31 @@ def refuse_introduced_invalid_links(before: str, after: str) -> None:
     if found:
         link, reason = found[0]
         raise WritePolicyError(
-            f"refusing to write: the change adds link {link.raw}, which is invalid ({reason}).",
+            f"refusing to write: the change adds an invalid link on body line {link.line} ({reason}).",
             reason="invalid_link_target",
+        )
+
+
+def _secret_hits(text: str) -> list[str]:
+    return [label for line in text.splitlines()
+            for label, pattern in validate_mod.SECRET_PATTERNS
+            for _ in pattern.finditer(line)]
+
+
+def refuse_introduced_secrets(before: str, after: str) -> None:
+    """The edit form of scan_for_secrets: judged on the whole text after the
+    edit, so joining two harmless halves into a token is caught; a match
+    already present before (which doctor reports) does not block the edit."""
+    from collections import Counter
+    remaining = Counter(_secret_hits(before))
+    for label in _secret_hits(after):
+        if remaining[label] > 0:
+            remaining[label] -= 1
+            continue
+        raise WritePolicyError(
+            f"refusing to write: the change would leave a possible {label} in the note. "
+            "Remove/rotate the credential — secrets must never be stored in the Brain.",
+            reason=f"secret_pattern:{label}",
         )
 
 

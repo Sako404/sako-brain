@@ -115,6 +115,11 @@ class TestWritePolicy(unittest.TestCase):
         self.assertIn("invalid_link_target", logs)
         self.assertNotIn("[[undefined]]", logs)  # never the refused text
 
+    def test_refusal_never_echoes_the_callers_text(self):
+        with self.assertRaises(writepolicy.WritePolicyError) as ctx:
+            writepolicy.scan_write_text("[confidential label](null)")
+        self.assertNotIn("confidential", str(ctx.exception))
+
     def test_existing_bad_link_does_not_block_a_valid_append(self):
         rc, _, _ = run_cli(["update", "knowledge-n", "--append-text", "A valid addition."], self.vault)
         self.assertEqual(rc, 0)
@@ -149,7 +154,7 @@ class TestSectionUpdate(unittest.TestCase):
         rc, _, err = run_cli(["project", "section-update", "project-x", "--section", "Next actions",
                             "--mode", "append", "--content", "- [x](./None.md)"], self.vault)
         self.assertEqual(rc, 1)
-        self.assertIn("is invalid", err)
+        self.assertIn("invalid link", err)
 
 
 if __name__ == "__main__":

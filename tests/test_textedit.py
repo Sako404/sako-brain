@@ -127,6 +127,15 @@ class TestReplace(Base):
         with self.assertRaises(writepolicy.WritePolicyError):
             self.edit("First", "password = hunter2hunter2")
 
+    def test_secret_assembled_by_joining_text_is_refused(self):
+        self.path.write_text(self.path.read_text() + "AKIAABCDEFGH IJKLMNOP\n")
+        with self.assertRaises(writepolicy.WritePolicyError):
+            self.edit("GH IJ", "GHIJ")
+
+    def test_existing_secret_elsewhere_does_not_block(self):
+        self.path.write_text(self.path.read_text() + "AKIAABCDEFGHIJKLMNOP\n")
+        self.edit("First line", "Opening line")
+
 
 class TestLinks(Base):
     def test_cannot_introduce_invalid_link(self):
@@ -144,7 +153,27 @@ class TestLinks(Base):
         r = self.edit("[[example]]", "[[knowledge-future]]")
         self.assertTrue(r.applied)
         self.assertEqual(len(r.warnings), 1)
-        self.assertIn("knowledge-future", r.warnings[0])
+
+    def test_warnings_do_not_reveal_hidden_notes(self):
+        self.vault.write_note("60_KNOWLEDGE", "hidden.md", id="knowledge-hidden", type="knowledge",
+                              owner_principal="principal:ania")
+        hidden = textedit.replace_text(self.config, "knowledge-n", "[[example]]", "[[knowledge-hidden]]",
+                                       dry_run=True)
+        absent = textedit.replace_text(self.config, "knowledge-n", "[[example]]", "[[knowledge-absent]]",
+                                       dry_run=True)
+        self.assertEqual(len(hidden.warnings), 1)
+        self.assertEqual(hidden.warnings, absent.warnings)
+
+    def test_warnings_never_probe_paths_outside_the_vault(self):
+        outside = self.vault.state_dir / "probe.txt"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("x")
+        rel = os.path.relpath(outside, self.path.parent)
+        exists = textedit.replace_text(self.config, "knowledge-n", "[[example]]", f"[x]({rel})", dry_run=True)
+        missing = textedit.replace_text(self.config, "knowledge-n", "[[example]]", f"[x]({rel}.nope)",
+                                        dry_run=True)
+        self.assertEqual(len(exists.warnings), 1)
+        self.assertEqual(exists.warnings, missing.warnings)
 
 
 class TestHistory(unittest.TestCase):
@@ -191,6 +220,20 @@ class TestHistory(unittest.TestCase):
             self._edit("project-x", p, "Then [[b]]", "Then `[[b]]`")
         self._edit("project-x", p, "Then [[b]]", "Then `[[b]]`", technical_correction="escape-example")
 
+    def test_text_after_the_archive_section_is_not_history(self):
+        p = self.vault.write_note("30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project",
+                                  status="active",
+                                  body="## Archive\n\nOld [[b]].\n\n## Update (2026-01-02)\n\nNew tpyo.\n")
+        r = self._edit("project-x", p, "tpyo", "typo")
+        self.assertFalse(r.protected)
+
+    def test_project_title_is_refused(self):
+        p = self.vault.write_note("30_PROJECTS/ACTIVE", "project-x.md", id="project-x", type="project",
+                                  status="active", title="Old Name", body="Text.")
+        with self.assertRaises(textedit.TextEditError) as ctx:
+            self._edit("project-x", p, "# Old Name", "# New Name")
+        self.assertIn("project update --name", str(ctx.exception))
+
     def test_reason_code_is_validated(self):
         p = self.vault.write_note("50_TIMELINE", "e.md", id="event-x", type="event", body="[[a]]")
         for bad in ("", "Has Spaces", "x" * 41, "free text: anything"):
@@ -235,6 +278,8 @@ class TestPermissions(unittest.TestCase):
         self.assertFalse(commandpolicy.is_allowed("read", ["edit", "x"])[0])
         self.assertTrue(commandpolicy.is_allowed("write", ["edit", "x"])[0])
         self.assertEqual(scopes.base_scope_for_tool("replace_text"), scopes.SCOPE_WRITE)
+        self.assertTrue(scopes.tool_annotations("replace_text")["destructiveHint"])
+        self.assertFalse(scopes.tool_annotations("update_memory")["destructiveHint"])
 
 
 class TestAtomicity(Base):
@@ -303,6 +348,15 @@ class TestSurfaces(Base):
         self.assertIn("if_match is required", err)
         rc, _, _ = self.run_cli(["edit", "knowledge-absent", "--old", "a", "--new", "b", "--dry-run"])
         self.assertEqual(rc, 1)
+
+    def test_bridge_passes_dash_leading_text_as_values(self):
+        from brain import mcp_bridge
+        argv, _ = mcp_bridge._t_replace_text({"id": "knowledge-n", "old_text": "-First",
+                                               "new_text": "--x", "dry_run": True})
+        self.path.write_text(self.path.read_text().replace("First line", "-First line"))
+        rc, out, _ = self.run_cli(argv)
+        self.assertEqual(rc, 0)
+        self.assertIn("+--x line", json.loads(out)["diff"])
 
     def test_mcp_tool_uses_the_same_backend(self):
         r = mcp_server.tool_replace_text(self.config, "knowledge-n", "[[example]]", "`[[example]]`",

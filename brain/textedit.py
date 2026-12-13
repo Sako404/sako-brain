@@ -81,10 +81,23 @@ def _split_raw(raw: str, path: Path) -> tuple[str, str]:
     return raw[: len(raw) - len(note.body)], note.body
 
 
-def _archive_start(body: str) -> int:
-    """Offset of the `## Archive` heading in `body`, or -1."""
-    m = re.search(rf"(?m)^{re.escape(ARCHIVE_HEADING)}\s*$", body)
-    return m.start() if m else -1
+def _archive_span(body: str) -> tuple[int, int] | None:
+    """(start, end) of the `## Archive` section — from its heading to the next
+    level-2 heading or the end of the body — or None. Text after the section
+    (e.g. a later `## Update`) is not history."""
+    m = re.search(rf"(?m)^{re.escape(ARCHIVE_HEADING)}[ \t]*$", body)
+    if not m:
+        return None
+    nxt = re.search(r"(?m)^## ", body[m.end():])
+    return m.start(), (m.end() + nxt.start()) if nxt else len(body)
+
+
+def _occurrences(body: str, text: str) -> list[int]:
+    out, i = [], body.find(text)
+    while i != -1:
+        out.append(i)
+        i = body.find(text, i + len(text))
+    return out
 
 
 def _is_history_record(note: frontmatter.Note) -> bool:
@@ -159,8 +172,6 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         raise TextEditError(
             "if_match is required: pass the sha256 of the note as last read (a dry run "
             "returns it). Nothing was modified.")
-    writepolicy.scan_for_secrets(new_text)
-
     if principal_id is None:
         principal_id = config.acting_principal
     with project_write_lock(config):
@@ -185,15 +196,27 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                 f"{before_hash}) — re-read it and retry. Nothing was modified.")
 
         prefix, body = _split_raw(raw, path)
-        count = body.count(old_text)
+        count = len(_occurrences(body, old_text))
         if count != expected_count:
             raise TextEditError(
                 f"old text occurs {count} time(s) in the body, expected {expected_count} — "
                 "include more surrounding text to make it unique. Nothing was modified.")
 
-        archive_at = _archive_start(body)
-        last = body.rfind(old_text)
-        protected = _is_history_record(note) or (archive_at != -1 and last + len(old_text) > archive_at)
+        span = _archive_span(body)
+        starts = _occurrences(body, old_text)
+        in_archive = span is not None and any(
+            st < span[1] and st + len(old_text) > span[0] for st in starts)
+        protected = _is_history_record(note) or in_archive
+
+        # 6: a project's title is its registry name; changing it here would
+        # leave the two disagreeing (update_memory refuses the same thing).
+        if note.type == "project":
+            title_m = re.search(r"(?m)^# .*$", body)
+            if title_m and any(st < title_m.end() and st + len(old_text) > title_m.start()
+                               for st in starts):
+                raise TextEditError(
+                    "a project's title is its name, kept in sync with the registry; change it "
+                    "with `brain project update --name`. Nothing was modified.")
         if protected:
             if technical_correction is None:
                 raise TextEditError(
@@ -206,11 +229,12 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
                     "Markdown link targets, not the words. Nothing was modified.")
 
         new_body = body.replace(old_text, new_text)
+        writepolicy.refuse_introduced_secrets(body, new_body)
         writepolicy.refuse_introduced_invalid_links(body, new_body)
-        ids = _known_ids(config)
-        warnings = [f"link {link.raw} points at no existing note"
+        ids, visible_paths = _visible_notes(config, principal_id)
+        warnings = [f"link on body line {link.line} points at no note you can see"
                     for link in links_mod.introduced_links(body, new_body)
-                    if not _resolves(link, path, ids)]
+                    if not _resolves(config, link, path.resolve(), ids, visible_paths)]
         after_raw = prefix + new_body
         after_hash = sha256_text(after_raw)
         diff = "".join(difflib.unified_diff(
@@ -237,19 +261,36 @@ def replace_text(config: Config, note_id: str, old_text: str, new_text: str, *,
         return result
 
 
-def _known_ids(config: Config) -> set[str]:
-    ids = set()
+def _visible_notes(config: Config, principal_id: str) -> tuple[set[str], set[Path]]:
+    """Ids and resolved paths of the notes `principal_id` may see. Warnings
+    are computed against these only, so a dry run can never reveal whether a
+    hidden note exists (the same rule read_visible_note_text keeps)."""
+    ids, paths = set(), set()
     for p in frontmatter.iter_markdown_files(config.brain_root, config.content_dirs):
         try:
-            note_id = frontmatter.parse_file(p).id
+            note = frontmatter.parse_file(p)
         except frontmatter.FrontmatterError:
             continue
-        if note_id:
-            ids.add(note_id)
-    return ids
+        if note.id and visibility.can_view_note(config, principal_id, note):
+            ids.add(note.id)
+            paths.add(p.resolve())
+    return ids, paths
 
 
-def _resolves(link: links_mod.Link, path: Path, ids: set[str]) -> bool:
+def _resolves(config: Config, link: links_mod.Link, path: Path,
+              ids: set[str], visible_paths: set[Path]) -> bool:
+    """Whether a link points at a note the caller can see. A Markdown target
+    is resolved purely as a path: nothing outside the vault, and nothing in
+    it that is not a visible note, is ever looked up on disk — the answer
+    must not tell a caller whether some file exists."""
     if link.kind == links_mod.WIKILINK:
         return link.target in ids
-    return (path.parent / link.target).resolve().exists()
+    target = (path.parent / link.target.split("#", 1)[0])
+    try:
+        resolved = Path(os.path.normpath(target))
+    except (OSError, ValueError):
+        return False
+    root = Path(os.path.normpath(config.brain_root.resolve()))
+    if root not in resolved.parents:
+        return False
+    return resolved in visible_paths
