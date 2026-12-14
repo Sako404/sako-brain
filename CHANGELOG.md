@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
-## Unreleased
+## 0.26.0 — Correct note text in place, and links that can never be valid are refused
 
 ### Added
 
@@ -17,6 +17,77 @@ command line and configuration format may change between minor versions.
   such as container images and volumes are removed only when proven to be the
   session's own, never by a bulk clean-up. Skill text only; no command,
   schema or permission changes.
+
+- `brain edit` (MCP: `replace_text`) replaces exact text in one note's body,
+  the first way to correct existing body text in place. The text must occur
+  exactly once unless a count is given; a real write needs `--if-match`, the
+  sha256 of the note as last read, checked under the vault write lock; a dry
+  run shows the diff and returns that hash. The frontmatter is never
+  searched, and its bytes are kept except `updated`, which a substantive
+  edit sets to today. Only the owner may edit, and an id held by two files
+  is refused. A durable audit `.started` record precedes the atomic file
+  replacement; `.completed` confirms it and `.failed` records caught failures
+  with the observed outcome. Phases share an operation id and before/after
+  hash prefixes. A lone `.started` after process death is unresolved: inspect
+  the file hashes before retrying. A confirmation failure after replacement
+  returns `applied: true` and an audit warning. An index that could not be updated is reported
+  (`index_updated: false`), never silent.
+- Handoffs, timeline events and every `## Archive` section are history:
+  `brain edit` refuses them unless `--technical-correction <reason-code>` is
+  given, and that option is an administrative one — accepted only in a
+  shell on the vault's own machine (the SSH dispatcher refuses it, the MCP
+  tool does not offer it). A technical correction may add or remove
+  backticks and nothing else; the note keeps every link and the code
+  formatting of all other text, and its `updated` date is left alone. The
+  audit log records `note.technical_correction.started/completed/failed`
+  with the reason code. New handoff sessions cannot change the code formatting
+  of earlier sessions. All managed project sections require the existing
+  section-update path, preserving archiving and dates even after a type change.
+- New text is refused when it carries a link that can never be valid: an
+  empty target, or a generator's missing-value placeholder (`[[None]]`,
+  `./undefined.md`, `null`, `NaN`). Edits are judged on what they add, so a
+  bad link already in a note never blocks an unrelated change or its own
+  repair. Accepting a queued memory entry judges its text again under the
+  current rules, title included. Every write judges the note body as it
+  will be stored, not only each field on its own: a code fence opened in
+  one field and closed in another cannot hide a link from the check, and no
+  write may change or hide the text of an `## Archive` section.
+- Editing a record whose sensitivity is restricted needs the same
+  confirmation as any restricted write (`--confirm-restricted`, MCP
+  `confirm_restricted`), and over the remote gateway the `brain.restricted`
+  scope. Whether a note is history is decided by its id (`handoff-`,
+  `event-`), which no write changes; the title of a handoff or event is
+  not changed in place.
+- A wikilink to a note the caller cannot see is accepted with a warning, on
+  every write path: on stderr from the CLI, and as `warnings` in the result
+  of every MCP tool (in-process server, bridge and remote gateway alike).
+  Warnings are computed only from notes the caller can see, so they never
+  reveal that a hidden note exists.
+- Relative Markdown links receive the same visibility-safe warnings at their
+  actual destination, including after filing an inbox note. Queue entries
+  report deferred path resolution; acceptance checks the destination.
+- Secret exemptions compare both pattern and matched value, with multiplicity.
+  An unchanged old match permits unrelated edits; another credential of the
+  same category is refused. Values never enter refusal messages or audit logs.
+- `brain decision create --json` and the `create_decision` tool also return
+  the new decision's `id` (`created_path` is unchanged). A caller that read
+  a missing `id` wrote `[[None]]` into a record on 2026-12-10.
+- Agent guidance (AGENTS template, the Claude Code skills that write, the
+  Codex snippet and the remote gateway's instructions): link only to an id
+  you have; show link syntax in backticks.
+
+### Changed
+
+- `brain doctor` and the write path share one definition of a link
+  (`brain/links.py`). Link syntax inside code spans, fenced code blocks or
+  escaped with a backslash is no longer reported as a broken link. Markdown
+  links with an empty target (`[label]()`), which the previous pattern
+  could not see, are now reported, and placeholder targets are reported with
+  that reason. An unclosed `[[` is plain text. Link targets written
+  `<like this>`, with a title, percent-encoded or with balanced parentheses
+  are read as CommonMark reads them, and `note.md#section` is checked as
+  `note.md`. The definition is tested against markdown-it-py (a test-only
+  dependency); the known differences are listed in the module.
 
 ## 0.25.1 — Remote gateway instructions describe how to use expert knowledge notes
 

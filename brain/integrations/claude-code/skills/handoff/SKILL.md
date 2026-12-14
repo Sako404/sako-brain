@@ -55,3 +55,12 @@ handoff yet, this creates one.
   `project_current_state_stale` when the handoff is newer than it.
 - Report what was written, briefly (see the "Brain updated:" convention
   in `CLAUDE.md`).
+
+## Links
+
+Write a link only to a note whose id you have. To *mention* link syntax —
+an example, or a broken link you are reporting — put it in backticks
+(`` `[[note-id]]` ``, `` `[label](./file.md)` ``); bare link syntax in prose
+becomes a broken link. A write whose link target is empty or a missing
+value (`None`, `undefined`) is refused; a link to a note nobody can see is
+accepted and returned as a warning — read the warnings.

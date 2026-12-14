@@ -22,6 +22,7 @@ happens to be unused in production.
 from __future__ import annotations
 
 from datetime import datetime
+import os
 
 from . import paths as paths_mod
 from .paths import Config
@@ -29,9 +30,13 @@ from .paths import Config
 
 def log_event(config: Config, *, event: str, principal_id: str = "", client_id: str = "",
                client_name: str = "", transport: str = "", delegator: str = "",
-               detail: str = "") -> None:
+               detail: str = "", strict: bool = False) -> None:
     """One line per event. Never raises — audit logging must never be the
-    reason a legitimate operation fails, matching `_log_call`'s own rule.
+    reason a legitimate operation fails, matching `_log_call`'s own rule —
+    unless `strict`: then an OSError propagates, for the caller that must not
+    change anything it could not audit. Strict records flush and fsync the
+    log and its directory. Textedit records started/completed/failed phases;
+    these hashes identify outcomes but do not contain data for a restore.
 
     `client_name` and `delegator` are provenance-only additions (Stage 2
     remote-MCP per-client audit): `client_name` is optional human-readable
@@ -57,9 +62,20 @@ def log_event(config: Config, *, event: str, principal_id: str = "", client_id: 
             line += f"  detail={detail[:200]}"
         with open(log_path, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
+            if strict:
+                fh.flush()
+                os.fsync(fh.fileno())
         paths_mod.ensure_private_file(log_path)
+        if strict:
+            # Also persist the directory entry when this is the first event of a month.
+            fd = os.open(config.logs_dir, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     except OSError:
-        pass
+        if strict:
+            raise
 
 
 def caller_provenance(config: Config) -> dict:

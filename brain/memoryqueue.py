@@ -173,6 +173,7 @@ def add(config: Config, *, candidate_fact: str, entities: list[str] | None = Non
     )
     with _locked(config):
         entries = _load(config)
+        writepolicy.warn_queued_markdown(candidate_fact, reason)
         entries.append(asdict(entry))
         _save(config, entries)
     return entry
@@ -219,6 +220,7 @@ def reject(config: Config, entry_id: str, note: str = "") -> PendingEntry:
     with _locked(config):
         entries = _load(config)
         e = _find_own_pending(config, entries, entry_id)
+        writepolicy.warn_queued_markdown(note)
         e.update(status="rejected", resolved_at=datetime.now().isoformat(timespec="seconds"),
                  resolved_note=note)
         _save(config, entries)
@@ -239,10 +241,16 @@ def accept(config: Config, entry_id: str, title: str | None = None,
         entry = PendingEntry(**e)
         writepolicy.require_restricted_confirmation(
             config, config.acting_principal, entry.sensitivity, confirm_restricted)
+        # Judged again now, under today's rules: the entry may have been
+        # queued before a rule existed (invalid link targets, 2026-12-13).
+        final_title = title or entry.candidate_fact[:80]
+        # The title actually written: a cut at 80 characters can drop the
+        # closing backtick of a code span and turn a shown link into a real one.
+        writepolicy.scan_write_text(entry.candidate_fact, final_title, config=config)
         dest = capture.capture(
             config,
             type_=_note_type_for_accept(config, entry),
-            title=title or entry.candidate_fact[:80],
+            title=final_title,
             text=entry.candidate_fact,
             people=[x for x in entry.entities if x.startswith("person-")],
             projects=[x for x in entry.entities if x.startswith("project-")],

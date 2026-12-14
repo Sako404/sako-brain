@@ -47,6 +47,7 @@ from . import listing
 from . import search as search_mod
 from . import state as state_mod
 from . import timeline as timeline_mod
+from . import textedit
 from . import update as update_mod
 from . import rolepolicy
 from . import validate as validate_mod
@@ -124,7 +125,7 @@ def _read_note_text(config: Config, note_id: str) -> str:
     return visibility.read_visible_note_text(config, config.acting_principal, note_id)
 
 
-_scan_for_secrets = writepolicy.scan_for_secrets
+_scan_for_secrets = writepolicy.scan_write_text
 _require_restricted_confirmation = writepolicy.require_restricted_confirmation
 
 
@@ -230,7 +231,7 @@ def tool_remember(config: Config, type: str, title: str, text: str = "",
     `sensitivity="restricted"` requires `confirm_restricted=true`."""
     _require_restricted_confirmation(config, config.acting_principal, sensitivity, confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(title, text)
+    _scan_for_secrets(title, text, config=config)
     path = capture.capture(
         config, type_=type, title=title, text=text, tags=tags, people=people,
         projects=projects, sensitivity=sensitivity, confidence=confidence, source=source,
@@ -259,9 +260,25 @@ def tool_update_memory(config: Config, id: str, set_fields: dict | None = None,
         _require_restricted_confirmation(config, config.acting_principal, "restricted", confirm_restricted)
     if "audience" in set_fields:
         rolepolicy.require_audience_allowed(config, config.acting_principal, set_fields["audience"])
-    _scan_for_secrets(append_text or "", *(str(v) for v in set_fields.values()))
+    _scan_for_secrets(append_text or "", *(str(v) for v in set_fields.values()), config=config)
     path = update_mod.update_memory(config, id, set_fields=set_fields, append_text=append_text)
     return {"updated_path": str(path.relative_to(config.brain_root))}
+
+
+def tool_replace_text(config: Config, id: str, old_text: str, new_text: str,
+                       if_match: str | None = None, dry_run: bool = False,
+                       expected_count: int = 1, confirm_restricted: bool = False) -> dict:
+    """Thin wrapper over textedit.replace_text() — the exact function
+    `brain edit` calls. No new logic: exact match (once by default),
+    mandatory if_match for a real write, history refused, links judged on
+    what the edit adds. A technical correction of history is not offered
+    here: it is a host-local administrative operation (`brain edit
+    --technical-correction` in a shell on the vault's own machine)."""
+    result = textedit.replace_text(
+        config, id, old_text, new_text, if_match=if_match, dry_run=dry_run,
+        expected_count=expected_count, confirm_restricted=confirm_restricted,
+    )
+    return textedit.result_payload(config, result, dry_run=dry_run)
 
 
 def tool_queue_memory(config: Config, candidate_fact: str, entities: list | None = None,
@@ -277,7 +294,7 @@ def tool_queue_memory(config: Config, candidate_fact: str, entities: list | None
     refused; `sensitivity="restricted"` requires `confirm_restricted=true`."""
     _require_restricted_confirmation(config, config.acting_principal, sensitivity, confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(candidate_fact, reason)
+    _scan_for_secrets(candidate_fact, reason, config=config)
     entry = memoryqueue.add(
         config, candidate_fact=candidate_fact, entities=entities, source=source,
         source_date=source_date, proposed_destination=proposed_destination,
@@ -312,7 +329,7 @@ def tool_accept_queued_memory(config: Config, id: str, title: str | None = None,
     enough. The note gets the entry's type, sensitivity, provenance and
     audience. Accepting a restricted entry requires confirm_restricted=true.
     Ask the user before accepting — the queue exists so a person decides."""
-    _scan_for_secrets(title or "")
+    _scan_for_secrets(title or "", config=config)
     entry = memoryqueue.accept(config, id, title=title, confirm_restricted=confirm_restricted)
     return dataclasses.asdict(entry)
 
@@ -321,7 +338,7 @@ def tool_reject_queued_memory(config: Config, id: str, note: str = "") -> dict:
     """Reject one of your own pending-memory entries; it stays in the queue as rejected, for history.
 
     Only the entry's owner may reject it."""
-    _scan_for_secrets(note)
+    _scan_for_secrets(note, config=config)
     entry = memoryqueue.reject(config, id, note=note)
     return dataclasses.asdict(entry)
 
@@ -395,7 +412,7 @@ def tool_write_handoff(config: Config, project_id: str, attempted: str = "", cha
     which client (or human) actually wrote the handoff."""
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
     _scan_for_secrets(attempted, changed, working_state, unresolved, next_action,
-                       *(files_changed or []), *(decisions or []))
+                       *(files_changed or []), *(decisions or []), config=config)
     sections = handoff_mod.HandoffSections(
         attempted=attempted, changed=changed, working_state=working_state,
         unresolved=unresolved, next_action=next_action,
@@ -417,14 +434,15 @@ def tool_create_decision(config: Config, title: str, context: str = "", options:
     `brain decision create` already calls. No new logic."""
     _require_restricted_confirmation(config, config.acting_principal, sensitivity, confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(title, context, options, decision, reasoning, consequences)
+    _scan_for_secrets(title, context, options, decision, reasoning, consequences, config=config)
     path = decision_mod.create_decision(
         config, title=title, context=context, options=options, decision=decision,
         reasoning=reasoning, consequences=consequences, status=status, people=people,
         projects=projects, tags=tags, sensitivity=sensitivity, source=source,
         source_date=source_date, supersedes=supersedes, audience=audience,
     )
-    return {"created_path": str(path.relative_to(config.brain_root))}
+    return {"created_path": str(path.relative_to(config.brain_root)),
+            "id": decision_mod.created_id(path)}
 
 
 def tool_create_project(config: Config, id: str, name: str, path: str, status: str = "active",
@@ -433,7 +451,7 @@ def tool_create_project(config: Config, id: str, name: str, path: str, status: s
     """Thin wrapper over projectops.create_project(). No new logic. Never
     copies project source files — `path` is a reference only."""
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(name, category or "")
+    _scan_for_secrets(name, category or "", config=config)
     dest = projectops.create_project(
         config, id=id, name=name, path=path, status=status, category=category, aliases=aliases,
         audience=audience,
@@ -477,7 +495,7 @@ def tool_update_project_path(config: Config, id: str, path: str) -> dict:
     existence (the server usually cannot see it); it must be absolute and
     must not point into the vault. Safe to re-run: `changed: false` means
     both already named this path."""
-    _scan_for_secrets(path)
+    _scan_for_secrets(path, config=config)
     r = projectops.set_project_path(config, id, path)
     return {
         "id": r.id, "old_path": r.old_path, "new_path": r.new_path, "changed": r.changed,
@@ -488,7 +506,7 @@ def tool_update_project_path(config: Config, id: str, path: str) -> dict:
 
 def tool_close_project(config: Config, id: str, summary: str = "") -> dict:
     """Thin wrapper over projectops.close_project(). No new logic."""
-    _scan_for_secrets(summary)
+    _scan_for_secrets(summary, config=config)
     result = projectops.close_project(config, id, summary=summary)
     return _status_change_payload(config, result)
 
@@ -498,9 +516,12 @@ def tool_update_project_section(config: Config, id: str, section: str, mode: str
     """Thin wrapper over projectops.update_section() — the exact function
     `brain project section-update` already calls. No new logic. `section`
     is validated against a fixed allowlist server-side; never an arbitrary
-    path or line range."""
-    _scan_for_secrets(content)
+    path or line range. Link targets are judged on what the edit adds, inside
+    update_section, not here: a replace re-sends the section's existing text,
+    and a bad link already there must not block the edit."""
+    writepolicy.scan_for_secrets(content)
     path = projectops.update_section(config, id, section, mode, content, if_match=if_match)
+    writepolicy.warn_unresolved_wikilinks(config, config.acting_principal, content)
     return {"updated_path": str(path.relative_to(config.brain_root))}
 
 
@@ -516,7 +537,7 @@ def tool_create_memory_note(config: Config, type: str, title: str, text: str = "
     validated `area` for facts), never taken as-is."""
     _require_restricted_confirmation(config, config.acting_principal, sensitivity, confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(title, text)
+    _scan_for_secrets(title, text, config=config)
     path = memoryops.create_memory(
         config, type_=type, title=title, text=text, tags=tags, people=people,
         projects=projects, sensitivity=sensitivity, confidence=confidence,
@@ -548,7 +569,7 @@ def tool_create_timeline_event(config: Config, title: str, valid_from: str,
     """Thin wrapper over timeline.create_event(). No new logic."""
     _require_restricted_confirmation(config, config.acting_principal, sensitivity, confirm_restricted)
     rolepolicy.require_audience_allowed(config, config.acting_principal, audience)
-    _scan_for_secrets(title, what_happened, why_it_matters)
+    _scan_for_secrets(title, what_happened, why_it_matters, config=config)
     path = timeline_mod.create_event(
         config, title=title, valid_from=valid_from, what_happened=what_happened,
         why_it_matters=why_it_matters, people=people, projects=projects, tags=tags,
@@ -631,6 +652,19 @@ TOOLS = {
             "confirm_restricted": {"type": "boolean", "description": "Required (true) when set_fields.sensitivity='restricted'"},
         },
         "required": ["id"],
+    }),
+    "replace_text": (tool_replace_text, {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "old_text": {"type": "string", "description": "Exact body text to replace; must occur expected_count times (default once). History (handoffs, timeline events, Archive sections) is refused"},
+            "new_text": {"type": "string"},
+            "if_match": {"type": "string", "description": "sha256 of the note as last read — required unless dry_run; a dry run returns it"},
+            "dry_run": {"type": "boolean", "description": "Return the diff and current sha256; write nothing"},
+            "expected_count": {"type": "integer"},
+            "confirm_restricted": {"type": "boolean", "description": "Required to edit a record whose sensitivity is restricted"},
+        },
+        "required": ["id", "old_text", "new_text"],
     }),
     "queue_memory": (tool_queue_memory, {
         "type": "object",
@@ -851,6 +885,7 @@ def handle_request(config: Config, req: dict) -> dict | None:
                 _log_call(config, str(name), success=False, error=f"unknown tool '{name}'")
                 return err(-32602, f"unknown tool '{name}'")
             fn, _schema = TOOLS[name]
+            token = writepolicy.collect_warnings()
             try:
                 result = fn(config, **arguments)
             except Exception as exc:  # noqa: BLE001 — log then re-raise to the outer handler
@@ -858,6 +893,10 @@ def handle_request(config: Config, req: dict) -> dict | None:
                 if isinstance(exc, (writepolicy.WritePolicyError, rolepolicy.RolePolicyError)):
                     _audit_write_refusal(config, name, arguments, exc)
                 raise
+            finally:
+                warnings = writepolicy.collected_warnings(token)
+            if warnings and isinstance(result, dict):
+                result = {**result, "warnings": [*result.get("warnings", []), *warnings]}
             _log_call(config, name, success=True, result=result)
             return ok({"content": [{"type": "text", "text": json.dumps(result, indent=2, default=str)}]})
         if method == "ping":

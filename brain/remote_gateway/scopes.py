@@ -38,12 +38,16 @@ READ_TOOLS = frozenset({
 })
 
 WRITE_TOOLS = frozenset({
-    "remember", "update_memory", "queue_memory", "accept_queued_memory",
+    "remember", "update_memory", "replace_text", "queue_memory", "accept_queued_memory",
     "reject_queued_memory", "write_handoff",
     "create_decision", "create_project", "update_project_status",
     "update_project_path", "close_project", "update_project_section", "create_memory_note",
     "file_inbox_note", "create_timeline_event",
 })
+
+
+# Tools that overwrite or remove existing content.
+DESTRUCTIVE_TOOLS = frozenset({"replace_text"})
 
 
 def base_scope_for_tool(name: str) -> str | None:
@@ -93,12 +97,13 @@ def missing_scopes(name: str, arguments: dict, granted: frozenset[str]) -> froze
 def tool_annotations(name: str) -> dict:
     """readOnlyHint/destructiveHint per the MCP tool-annotation convention
     (item 9), computed from this same table so it can never drift from the
-    scope it implies. No Brain tool ever deletes data (archive/append-only
-    by design), so destructiveHint is false for all of them."""
+    scope it implies. Every Brain tool appends or archives except
+    replace_text, which rewrites body text in place (and can delete it with
+    an empty replacement), so only it is marked destructive."""
     is_read = name in READ_TOOLS
     return {
         "readOnlyHint": is_read,
-        "destructiveHint": False,
+        "destructiveHint": name in DESTRUCTIVE_TOOLS,
         "idempotentHint": is_read,
         "openWorldHint": False,
     }

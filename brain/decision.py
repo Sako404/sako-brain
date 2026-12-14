@@ -108,8 +108,11 @@ def _create_decision_locked(config: Config, title, context, options, decision, r
         "never edit history in place -->\n"
     )
     note = frontmatter.Note(path=dest, meta=meta, body=body)
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body("", body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, dest, "", body)
 
     if old_path is not None:
         _mark_superseded(old_path, note_id)
@@ -120,6 +123,12 @@ def _create_decision_locked(config: Config, title, context, options, decision, r
                      **audit.caller_provenance(config),
                      detail=f"id={note_id}")
     return dest
+
+
+def created_id(path: Path) -> str:
+    """The id of the decision just written at `path`, read back from its own
+    frontmatter — what a caller links to."""
+    return str(frontmatter.parse_file(path).id)
 
 
 def _mark_superseded(old_path: Path, new_id: str) -> None:

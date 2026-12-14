@@ -19,7 +19,9 @@ description: Record a significant decision in the Brain. Use when the user makes
      intact.
 3. Link the decision from the relevant project record's "Decisions" section,
    if applicable: `brain project update <project-id> --append-text "See
-   [[decision-...]]"`. `"Decisions"` is not on `project section-update`'s
+   [[decision-...]]"`. Take the id from the `id` field of
+   `brain decision create --json` (or `create_decision`), and never write a
+   link from a value you have not checked: a missing id becomes `[[None]]`. `"Decisions"` is not on `project section-update`'s
    section allowlist, so a precise mid-section insertion has no CLI
    primitive — `--append-text` (a new dated note referencing the decision)
    is the correct fallback. Never edit a vault file directly as a

@@ -128,8 +128,11 @@ def create_memory(config: Config, type_: str, title: str, text: str = "",
     meta["audience"] = audience or []
 
     note = frontmatter.Note(path=dest, meta=meta, body=_body_for(type_, title, text))
+    from . import writepolicy
+    writepolicy.refuse_unsafe_body("", note.body)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(frontmatter.render(note), encoding="utf-8")
+    writepolicy.warn_unresolved_markdown(config, dest, "", note.body)
     indexer.index_note(config, dest)
     audit.log_event(config, event="note.write", principal_id=config.acting_principal,
                      **audit.caller_provenance(config),
@@ -185,6 +188,8 @@ def file_note(config: Config, note_id: str, area: str | None = None,
             raise MemoryWriteError(f"{dest.relative_to(config.brain_root)} already exists. Nothing was moved.")
         dest.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dest)
+        from . import writepolicy
+        writepolicy.warn_unresolved_markdown(config, dest, "", note.body, principal_id)
         indexer.index_note(config, dest)
         audit.log_event(config, event="note.move", principal_id=principal_id,
                         **audit.caller_provenance(config),

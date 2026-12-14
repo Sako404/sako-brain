@@ -207,6 +207,7 @@ class TestTranslatorsPreferJsonOverTextParsing(unittest.TestCase):
         "get_project": {"id": "x"},
         "search_timeline": {},
         "update_memory": {"id": "x"},
+        "replace_text": {"id": "x", "old_text": "a", "new_text": "b"},
         "create_decision": {"title": "x"},
         "create_project": {"id": "x", "name": "n", "path": "/tmp/x"},
         "close_project": {"id": "x"},
