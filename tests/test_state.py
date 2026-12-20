@@ -201,9 +201,10 @@ class TestOperationalStateHandoffs(unittest.TestCase):
         result = state.get_operational_state(self.config)
         self.assertEqual(result.handoffs.project_ids, ["project-alpha"])
         # No age/staleness/priority field exists — guards against smuggling
-        # a new "stale handoff" definition in later.
+        # a new "stale handoff" definition in later. `active_project_ids` is
+        # the same list filtered by two registry fields, not new metadata.
         field_names = {f.name for f in dataclasses.fields(result.handoffs)}
-        self.assertEqual(field_names, {"project_ids"})
+        self.assertEqual(field_names, {"project_ids", "active_project_ids"})
 
 
 class TestOperationalStateDoctor(unittest.TestCase):
@@ -521,3 +522,85 @@ class TestOperationalStateBacklog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOperationalStateAuditFixes20261220(unittest.TestCase):
+    """Regression for the TRON Daily Brief audit of 2026-12-20: a consumer
+    could not tell a test record from a real project, could not see a
+    decision's dates or tags, and read a clean doctor as "all systems
+    clean". Every field below is additive; nothing existing changes."""
+
+    def setUp(self):
+        self.vault = TempVault()
+        self.config = self.vault.config()
+        self.config.registry_path.write_text(
+            "projects:\n"
+            "  - id: project-alpha\n"
+            "    name: Alpha\n"
+            "    path: /tmp/a\n"
+            "    status: active\n"
+            "  - id: project-done\n"
+            "    name: Done\n"
+            "    path: /tmp/b\n"
+            "    status: completed\n"
+            "  - id: project-e2e\n"
+            "    name: E2E fixture\n"
+            "    path: /tmp/c\n"
+            "    status: archived\n"
+            "    category: test\n"
+            "  - id: project-live-test\n"
+            "    name: Active test fixture\n"
+            "    path: /tmp/d\n"
+            "    status: active\n"
+            "    category: Test\n"
+        )
+        for pid, folder, status in (("project-alpha", "ACTIVE", "active"),
+                                    ("project-done", "COMPLETED", "completed"),
+                                    ("project-e2e", "ARCHIVE", "archived"),
+                                    ("project-live-test", "ACTIVE", "active")):
+            self.vault.write_note(f"30_PROJECTS/{folder}", f"{pid}.md", id=pid,
+                                  type="project", status=status)
+
+    def tearDown(self):
+        self.vault.cleanup()
+
+    def test_test_records_listed_and_excluded_from_production_counts(self):
+        result = state.get_operational_state(self.config)
+        self.assertEqual(sorted(result.projects.test_ids), ["project-e2e", "project-live-test"])
+        # Nothing hidden: the full counts and entries are unchanged.
+        self.assertEqual(result.projects.by_status, {"active": 2, "completed": 1, "archived": 1})
+        self.assertEqual(len(result.projects.entries), 4)
+        self.assertEqual(result.projects.by_status_excluding_test, {"active": 1, "completed": 1})
+
+    def test_active_handoffs_leave_out_test_and_inactive_projects(self):
+        for pid in ("project-alpha", "project-done", "project-e2e", "project-live-test"):
+            write_handoff(self.config, pid, HandoffSections(attempted="x"))
+        result = state.get_operational_state(self.config)
+        self.assertEqual(sorted(result.handoffs.project_ids),
+                         ["project-alpha", "project-done", "project-e2e", "project-live-test"])
+        self.assertEqual(result.handoffs.active_project_ids, ["project-alpha"])
+
+    def test_open_decisions_carry_dates_tags_and_projects(self):
+        self.vault.write_note("40_DECISIONS", "decision-sec.md", id="decision-sec",
+                              type="decision", status="proposed", title="Rotate a credential",
+                              created="2026-10-21", updated="2026-10-21",
+                              tags=["security", "credential"], projects=["project-alpha"])
+        indexer.rebuild(self.config)
+        result = state.get_operational_state(self.config)
+        [d] = result.decisions.open
+        self.assertEqual(d["created"], "2026-10-21")
+        self.assertEqual(d["updated"], "2026-10-21")
+        self.assertEqual(d["tags"], ["security", "credential"])
+        self.assertEqual(d["projects"], ["project-alpha"])
+        # The fields an older consumer reads are still there.
+        for key in ("id", "title", "status", "source", "confidence"):
+            self.assertIn(key, d)
+
+    def test_doctor_scope_is_the_vault_not_the_infrastructure(self):
+        result = state.get_operational_state(self.config)
+        self.assertEqual(result.doctor.scope, "brain_vault")
+
+    def test_schema_version_unchanged_and_serializable(self):
+        result = state.get_operational_state(self.config)
+        self.assertEqual(result.schema_version, 1)
+        json.dumps(dataclasses.asdict(result))

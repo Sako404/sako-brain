@@ -275,3 +275,84 @@ class TestDoctorChecks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSupersededPendingDecision(unittest.TestCase):
+    """Regression for 2026-12-20: two decisions titled "waiting for GO"
+    stayed `proposed` after a later decided record gave that GO, and a daily
+    report kept presenting them as pending."""
+
+    def setUp(self):
+        self.vault = TempVault()
+        self.config = self.vault.config()
+
+    def tearDown(self):
+        self.vault.cleanup()
+
+    def _pending(self, **kw):
+        defaults = dict(id="decision-pending", type="decision", status="proposed",
+                        title="Decision: repair links — waiting for GO",
+                        created="2026-12-13", updated="2026-12-13",
+                        projects=["project-x"], tags=["data-hygiene"])
+        defaults.update(kw)
+        return self.vault.write_note("40_DECISIONS", "decision-pending.md", **defaults)
+
+    def _final(self, **kw):
+        defaults = dict(id="decision-final", type="decision", status="decided",
+                        title="Decision: FINAL GO for the repair",
+                        created="2026-12-14", updated="2026-12-15",
+                        projects=["project-x"], tags=["data-hygiene", "release"])
+        defaults.update(kw)
+        return self.vault.write_note("40_DECISIONS", "decision-final.md", **defaults)
+
+    def _check(self):
+        notes, _ = validate.load_all_notes(self.config)
+        return validate.check_superseded_pending_decision(notes)
+
+    def test_reported_when_a_later_decided_record_shares_project_and_tag(self):
+        self._pending()
+        self._final()
+        problems = self._check()
+        self.assertEqual([p.check for p in problems], ["superseded_pending_decision"])
+        self.assertIn("decision-final", problems[0].message)
+        self.assertIn("TO RECONCILE", problems[0].message)
+
+    def test_polish_title_is_recognised(self):
+        self._pending(title="Decyzja: naprawa linków — czeka na GO")
+        self._final()
+        self.assertEqual(len(self._check()), 1)
+
+    def test_not_reported_without_a_shared_tag(self):
+        self._pending()
+        self._final(tags=["release"])
+        self.assertEqual(self._check(), [])
+
+    def test_not_reported_without_a_shared_project(self):
+        self._pending()
+        self._final(projects=["project-y"])
+        self.assertEqual(self._check(), [])
+
+    def test_not_reported_when_the_decided_record_is_older(self):
+        self._pending(created="2026-12-13")
+        self._final(created="2026-12-01", updated="2026-12-01")
+        self.assertEqual(self._check(), [])
+
+    def test_not_reported_for_a_title_without_waiting_for_go(self):
+        self._pending(title="Decision: repair links")
+        self._final()
+        self.assertEqual(self._check(), [])
+
+    def test_never_blocking_and_never_changes_the_record(self):
+        from brain import gitops
+        path = self._pending()
+        self._final()
+        before = path.read_bytes()
+        self._check()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn("superseded_pending_decision", gitops.BLOCKING_CHECKS)
+
+    def test_part_of_run_all(self):
+        self._pending()
+        self._final()
+        checks = [p.check for p in validate.run_all(self.config)]
+        self.assertIn("superseded_pending_decision", checks)

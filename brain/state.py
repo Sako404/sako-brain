@@ -62,11 +62,21 @@ class ProjectsSection:
     # None = no visible record). Where a project stands lives in that
     # section; an empty or old date means it may not reflect recent work.
     current_state_updated: dict = field(default_factory=dict)
+    # Registry entries whose category is `test` (acceptance fixtures and the
+    # like). They stay in `entries` and `by_status` — nothing is hidden or
+    # deleted — and are listed here so a consumer can leave them out of
+    # production statistics. `by_status_excluding_test` is that count.
+    test_ids: list = field(default_factory=list)
+    by_status_excluding_test: dict = field(default_factory=dict)
 
 
 @dataclass
 class DecisionsSection:
-    open: list = field(default_factory=list)  # list[dict]: id/title/status/source/confidence
+    # list[dict]: id/title/status/source/confidence, plus created/updated
+    # (frontmatter dates, "" when absent), tags and projects (lists) — the
+    # raw facts a consumer needs to judge age and topic. No priority or
+    # staleness is computed here.
+    open: list = field(default_factory=list)
     counts_by_status: dict = field(default_factory=dict)
 
 
@@ -79,6 +89,9 @@ class MemoryQueueSection:
 @dataclass
 class HandoffsSection:
     project_ids: list = field(default_factory=list)
+    # The subset of project_ids whose registry status is `active` and whose
+    # category is not `test`. project_ids itself is unchanged.
+    active_project_ids: list = field(default_factory=list)
 
 
 @dataclass
@@ -94,6 +107,10 @@ class BacklogSection:
 
 @dataclass
 class DoctorSection:
+    # What these counts cover: the Brain vault, its index and its own
+    # configuration. Never the health of the services or hosts the notes
+    # describe — zero problems here is not evidence that anything runs.
+    scope: str = "brain_vault"
     problem_count: int = 0
     blocking_count: int = 0
     problems: list = field(default_factory=list)  # list[Problem]
@@ -141,13 +158,32 @@ class OperationalState:
 def _collect_projects(config: Config) -> ProjectsSection:
     entries = load_registry(config)
     by_status: dict[str, int] = {}
+    by_status_excluding_test: dict[str, int] = {}
+    test_ids: list[str] = []
     current_state_updated: dict[str, str | None] = {}
     for e in entries:
-        by_status[e.status or "unknown"] = by_status.get(e.status or "unknown", 0) + 1
+        status = e.status or "unknown"
+        by_status[status] = by_status.get(status, 0) + 1
+        if is_test_project(e):
+            test_ids.append(e.id)
+        else:
+            by_status_excluding_test[status] = by_status_excluding_test.get(status, 0) + 1
         state = read_current_state(config, e.id)
         current_state_updated[e.id] = None if state is None else state["updated"]
     return ProjectsSection(by_status=by_status, entries=entries,
-                           current_state_updated=current_state_updated)
+                           current_state_updated=current_state_updated,
+                           test_ids=test_ids, by_status_excluding_test=by_status_excluding_test)
+
+
+def is_test_project(entry: ProjectEntry) -> bool:
+    """A registry entry is a test record when its category is `test`. The
+    registry's own field, set when the record is created — no guessing from
+    names or paths."""
+    return (entry.category or "").strip().lower() == "test"
+
+
+def _split_list(value: str | None) -> list[str]:
+    return [part for part in (value or "").split(",") if part]
 
 
 def _collect_decisions(config: Config, include_restricted: bool) -> tuple[DecisionsSection, int]:
@@ -160,8 +196,8 @@ def _collect_decisions(config: Config, include_restricted: bool) -> tuple[Decisi
     conn = connect(config)
     try:
         rows = conn.execute(
-            "SELECT id, title, status, sensitivity, source, confidence "
-            "FROM notes WHERE type = 'decision' ORDER BY updated DESC"
+            "SELECT id, title, status, sensitivity, source, confidence, created, updated, "
+            "tags, projects FROM notes WHERE type = 'decision' ORDER BY updated DESC"
         ).fetchall()
     finally:
         conn.close()
@@ -180,6 +216,8 @@ def _collect_decisions(config: Config, include_restricted: bool) -> tuple[Decisi
         section.open.append({
             "id": row["id"], "title": row["title"], "status": status,
             "source": row["source"] or "", "confidence": row["confidence"] or "",
+            "created": row["created"] or "", "updated": row["updated"] or "",
+            "tags": _split_list(row["tags"]), "projects": _split_list(row["projects"]),
         })
     return section, omitted
 
@@ -201,8 +239,14 @@ def _collect_handoffs(config: Config) -> HandoffsSection:
     """Deliberately bare: no age, no staleness, no priority. `handoff.py`
     exposes nothing beyond the project-id list today, and inventing that
     metadata here would be exactly the new business logic this module must
-    not introduce."""
-    return HandoffsSection(project_ids=list_projects_with_handoffs(config))
+    not introduce. `active_project_ids` only filters that list by two
+    registry fields (status, category)."""
+    project_ids = list_projects_with_handoffs(config)
+    registry = {e.id: e for e in load_registry(config)}
+    active = [pid for pid in project_ids
+              if (entry := registry.get(pid)) is not None
+              and entry.status == "active" and not is_test_project(entry)]
+    return HandoffsSection(project_ids=project_ids, active_project_ids=active)
 
 
 def _parse_date(value: str) -> date | None:
