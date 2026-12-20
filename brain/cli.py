@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -526,6 +527,13 @@ def cmd_project_update(config: Config, args) -> int:
             return 1
         updated_path = str(path.relative_to(config.brain_root))
         lines.append(f"Updated: {path.relative_to(config.brain_root)}")
+        if "category" in set_fields and entry is not None:
+            # category is a registry field too (`brain state` reads it there,
+            # e.g. to keep `test` records out of production counts): without
+            # this the record and the registry silently disagree.
+            projectops.set_registry_fields(config, args.id, category=str(set_fields["category"]),
+                                           updated=dt.date.today().isoformat())
+            lines.append("Registry category updated")
 
     if not lines:
         print("Nothing to do — pass --status, --path, --name, --add-alias, --remove-alias, --set, "
