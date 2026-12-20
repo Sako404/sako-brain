@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
-## Unreleased
+## 0.27.0 — `brain state` shows when and what each decision is about, and keeps test records out of production counts
 
 ### Added
 
