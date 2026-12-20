@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
+## 0.27.1 — `brain project update --set category=...` also updates the registry
+
+- `category` is a registry field as well as a record field; `brain state` reads it from the registry (for example to keep `category: test` records out of production counts). Setting it with `--set` changed only the record, so the two disagreed silently. Found on production on 2026-12-20 while marking `project-mcp-bridge-livetest` as a test record. Regression test in `tests/test_review_regressions.py`.
+
 ## 0.27.0 — `brain state` shows when and what each decision is about, and keeps test records out of production counts
 
 ### Added

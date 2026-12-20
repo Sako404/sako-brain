@@ -367,6 +367,21 @@ class TestStatusChangeRecovery(unittest.TestCase):
             cli.cmd_project_update(self.config, Args())
         self.assertIn("run `brain index`", out.getvalue())
 
+    def test_setting_category_also_updates_the_registry(self):
+        """2026-12-20: `--set category=test` changed only the record, so
+        `brain state` still counted the project as production."""
+        from brain import cli, state as state_mod
+
+        class Args:
+            id, status, section, mode, content = "project-x", None, None, None, None
+            append_text, set = None, ["category=test"]
+            if_match, audience, confirm_restricted, json = None, None, False, False
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.cmd_project_update(self.config, Args()), 0)
+        self.assertEqual(find_project(self.config, "project-x").category, "test")
+        self.assertIn("project-x", state_mod._collect_projects(self.config).test_ids)
+
     def test_a_legacy_orphan_is_repaired_by_a_no_op_status_change(self):
         """A handoff stranded by a status change made *before* this fix: the
         record is already in the right folder, so nothing "moves", and the
