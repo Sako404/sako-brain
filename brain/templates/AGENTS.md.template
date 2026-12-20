@@ -222,3 +222,9 @@ One check is explicitly advisory rather than an error:
 `status_content_conflict` reports a `proposed` record whose own body already
 reads as closed, as "TO RECONCILE". It changes nothing, and it can never
 block a snapshot or a backup.
+`superseded_pending_decision` reports a `proposed` decision titled as waiting
+for a GO when a later `decided` decision shares a project and a tag with it;
+it is a hint for the same kind of review, not proof.
+
+`brain doctor` covers the Brain vault only. A clean result is not evidence
+that any service described in the notes is healthy.

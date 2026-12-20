@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
+## Unreleased
+
+### Added
+
+- `brain state` carries more raw facts, all additive (`schema_version` stays
+  1): open decisions now include `created`, `updated`, `tags` and `projects`;
+  `projects.test_ids` and `projects.by_status_excluding_test` separate
+  registry entries with category `test` from production counts without
+  hiding them; `handoffs.active_project_ids` lists handoffs of active,
+  non-test projects; `doctor.scope` is `brain_vault`, stating that a clean
+  doctor describes the vault, not the services the notes describe.
+- `brain doctor` advisory `superseded_pending_decision`: a `proposed`
+  decision titled as waiting for a GO, when a later `decided` decision shares
+  a project and a tag with it. Reported for review only; never blocking,
+  never changes a record.
+
 ## 0.26.0 — Correct note text in place, and links that can never be valid are refused
 
 ### Added

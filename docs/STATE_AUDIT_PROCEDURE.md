@@ -162,9 +162,14 @@ verified backup; a retry cannot reconstruct it. Index failures after correct
 Markdown writes are reported separately as `index_updated=false`.
 
 `duplicate_ids` and `handoff_in_wrong_status_folder` are structural findings.
-`status_content_conflict` is advisory and never automatically closes a
-record, rewrites history or blocks a snapshot. Report disagreements for
-human reconciliation.
+`status_content_conflict` and `superseded_pending_decision` are advisory and
+never automatically close a record, rewrite history or block a snapshot.
+Report disagreements for human reconciliation.
+
+`brain doctor` and the `doctor` section of `brain state` (`scope:
+brain_vault`) describe the vault, its index and Brain's own configuration.
+Zero problems there says nothing about whether the services and hosts the
+notes describe are running.
 
 ## 4. Integration boundaries
 

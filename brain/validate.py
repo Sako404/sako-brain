@@ -618,6 +618,51 @@ def check_status_content_conflict(config: Config, notes) -> list[Problem]:
     return problems
 
 
+_WAITING_FOR_GO_RE = re.compile(r"(?i)\b(waiting for go|awaiting go|czeka(?:ją)? na go)\b")
+
+
+def check_superseded_pending_decision(notes) -> list[Problem]:
+    """Advisory: a `proposed` decision whose title says it is waiting for a
+    GO, while a LATER `decided` decision shares at least one project and one
+    tag with it. That later decision may have given (or refused) the GO and
+    the older record was never reconciled. Reported for human review only;
+    never changes a status and never joins gitops.BLOCKING_CHECKS.
+
+    Deterministic: frontmatter fields and the title, compared by `created`
+    date (falling back to `updated`). A shared project and tag is a hint,
+    not proof — the message says so."""
+    decided = []
+    for n in notes:
+        if n.type == "decision" and (n.status or "") == "decided":
+            created = _parse_date(n.meta.get("created")) or _parse_date(n.meta.get("updated"))
+            if created:
+                decided.append((n, created, set(n.list_field("projects")), set(n.list_field("tags"))))
+
+    problems = []
+    for n in notes:
+        if n.type != "decision" or (n.status or "") != "proposed":
+            continue
+        if not _WAITING_FOR_GO_RE.search(n.title):
+            continue
+        created = _parse_date(n.meta.get("created")) or _parse_date(n.meta.get("updated"))
+        projects = set(n.list_field("projects"))
+        tags = set(n.list_field("tags"))
+        if not created or not projects or not tags:
+            continue
+        later = sorted(
+            (m.id for m, m_created, m_projects, m_tags in decided
+             if m_created > created and projects & m_projects and tags & m_tags and m.id),
+        )
+        if later:
+            problems.append(Problem(
+                "superseded_pending_decision",
+                f"{n.path}: proposed and waiting for a GO, but later decided record(s) share "
+                f"a project and a tag: {', '.join(later)} — TO RECONCILE (not auto-corrected): "
+                "check whether one of them settled it before marking this one superseded.",
+            ))
+    return problems
+
+
 def run_all(config: Config, principal_id: str | None = None) -> list[Problem]:
     """Stage 2 (multi-user visibility): every check here walks the WHOLE
     vault (`load_all_notes`, `load_registry`, backup/state/secrets
@@ -665,4 +710,5 @@ def run_all(config: Config, principal_id: str | None = None) -> list[Problem]:
     # Advisory, last: a heuristic belongs after every deterministic check,
     # and must never be added to gitops.BLOCKING_CHECKS.
     problems += check_status_content_conflict(config, notes)
+    problems += check_superseded_pending_decision(notes)
     return problems
