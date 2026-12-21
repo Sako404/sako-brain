@@ -1011,7 +1011,9 @@ def cmd_state(config: Config, args) -> int:
         print("Backlog (read before reporting what's open):")
         for b in result.backlog.entries:
             status = b.get("status", "")
-            if b.get("basis") == "updated_date":
+            if status == "UNKNOWN":
+                note = f" — UNKNOWN: {b.get('error', 'could not be checked')}"
+            elif b.get("basis") == "updated_date":
                 note = (f" — STALE, older than the newest handoff ({result.backlog.newest_handoff});"
                         " never reconciled" if b["stale"] else " — never reconciled")
             elif status == "NEEDS_RECONCILIATION":
@@ -1020,8 +1022,6 @@ def cmd_state(config: Config, args) -> int:
                     parts.append(f"{b['changes_not_shown']} record(s) deleted or not visible to you")
                 note = (f" — NEEDS_RECONCILIATION since {b['reconciled_through']}: "
                         + ", ".join(parts))
-            elif status == "UNKNOWN":
-                note = f" — UNKNOWN: {b.get('error', 'could not be checked')}"
             else:
                 note = (f" — VERIFIED, reconciled {b['reconciled_through']}"
                         + (f" (records visible to {b['covers_principal']})" if b.get("covers_principal") else ""))

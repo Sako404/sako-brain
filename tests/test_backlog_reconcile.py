@@ -377,6 +377,10 @@ class TestAccessControl(unittest.TestCase):
         e = entries[BACKLOG_ID]
         self.assertEqual((e["status"], e["stale"], e["basis"]), ("UNKNOWN", True, "updated_date"))
         self.assertNotIn("zeta", json.dumps(e))
+        from tests.test_cli_update import run_cli as run_as
+        rc, out = run_as(["state"], self.vault, acting_principal="principal-marcin")
+        line = next(l for l in out.splitlines() if l.strip().startswith(BACKLOG_ID))
+        self.assertIn("UNKNOWN: a newer handoff could not be read", line)
 
     def test_hand_written_data_in_a_shared_document_is_unknown_and_names_nothing(self):
         path = self.vault.root / "30_PROJECTS" / "shared-backlog.md"
