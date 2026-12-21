@@ -300,17 +300,26 @@ def _read_inputs(config: Config, principal_id: str) -> dict:
                            "nothing was modified. `brain doctor` (admin) shows which record.") from None
 
 
+def inputs_digest(current: dict) -> str:
+    """Short digest of everything a reconciliation would record. A dry run
+    returns it; the agent path passes it back, so a record that changed
+    again after it was read (even one already on the list) is refused."""
+    return hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def pending(config: Config, note_id: str, principal_id: str | None = None) -> dict:
     """What reconciling `note_id` would take in, without writing anything:
-    {"status", "changes", "first"} plus "changes_not_shown" when some
-    changed records are no longer visible. Same checks as reconcile."""
+    {"status", "changes", "first", "inputs_digest"} plus "changes_not_shown"
+    when some changed records are no longer visible. Same checks as
+    reconcile."""
     principal_id = principal_id or config.acting_principal
     _, note = _checked_backlog_note(config, note_id, principal_id)
     if RECONCILED_INPUTS not in note.meta and RECONCILED_THROUGH not in note.meta:
         return {"status": NEEDS_RECONCILIATION, "changes": [], "first": True}
-    entry = assess(config, note.meta, None, None, _read_inputs(config, principal_id), None,
-                   viewer=principal_id)
-    result = {"status": entry["status"], "changes": entry["changes"], "first": False}
+    current = _read_inputs(config, principal_id)
+    entry = assess(config, note.meta, None, None, current, None, viewer=principal_id)
+    result = {"status": entry["status"], "changes": entry["changes"], "first": False,
+              "inputs_digest": inputs_digest(current)}
     for key in ("changes_not_shown", "error"):
         if key in entry:
             result[key] = entry[key]
@@ -318,16 +327,18 @@ def pending(config: Config, note_id: str, principal_id: str | None = None) -> di
 
 
 def reconcile(config: Config, note_id: str, principal_id: str | None = None,
-              reviewed: list[str] | None = None) -> dict:
+              reviewed: list[str] | None = None, expected_digest: str | None = None) -> dict:
     """Record that `note_id` (a current backlog document) has been checked
     against everything it summarises, as it stands now. The caller states
     that by running this after reviewing the document; the fingerprints make
     the claim exact: any later change to an input shows up again.
 
     With `reviewed` (the MCP tool always passes it), the caller names the
-    changed records it read; if that is not exactly the current visible
-    list of changes, nothing is written; and it needs an intact earlier
-    reconciliation to compare with.
+    changed records it read and passes the dry run's `inputs_digest`; if
+    the list is not exactly the current visible changes, the digest differs
+    (anything changed since the dry run), a changed record is no longer
+    visible, or there is no intact earlier reconciliation, nothing is
+    written.
 
     Returns {"path", "reconciled_through", "inputs": counts, "changes":
     what this reconciliation took in, relative to the previous one}."""
@@ -350,7 +361,14 @@ def reconcile(config: Config, note_id: str, principal_id: str | None = None,
                 raise BacklogError("there is no intact earlier reconciliation to compare with "
                                    "(first one, or damaged data): the owner runs `brain backlog "
                                    "reconcile` after reviewing the whole document; nothing was modified")
-            named, _ = _visible_changes(config, principal_id, taken_in)
+            if expected_digest != inputs_digest(current):
+                raise BacklogError("the inputs changed since the dry run (or inputs_digest is missing): "
+                                   "run the dry run again and review its changes; nothing was modified")
+            named, hidden = _visible_changes(config, principal_id, taken_in)
+            if hidden:
+                raise BacklogError(f"{hidden} changed record(s) are deleted or no longer visible, so "
+                                   "they cannot be reviewed here: the owner runs `brain backlog "
+                                   "reconcile` after checking the document; nothing was modified")
             if sorted(set(reviewed)) != sorted(named):
                 missing = sorted(set(named) - set(reviewed))
                 extra = sorted(set(reviewed) - set(named))

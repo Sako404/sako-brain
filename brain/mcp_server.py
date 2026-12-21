@@ -598,13 +598,14 @@ def tool_get_operational_state(config: Config, include_restricted: bool = False,
 
 
 def tool_reconcile_backlog(config: Config, id: str, reviewed: list | None = None,
-                           dry_run: bool = False) -> dict:
+                           dry_run: bool = False, inputs_digest: str | None = None) -> dict:
     """Backlog reconciliation (same as `brain backlog reconcile`). First
     call with dry_run=true: it returns the status and the records changed
     since the last reconciliation. Read each, bring the backlog document up
     to date, then call again with reviewed= exactly that list. Refused,
     with nothing written, when reviewed is missing or differs from the
-    current changes, so a backlog is never marked VERIFIED without the
+    current changes, or inputs_digest (from the dry run) shows anything
+    changed since, so a backlog is never marked VERIFIED without the
     comparison."""
     from . import backlog
 
@@ -613,7 +614,8 @@ def tool_reconcile_backlog(config: Config, id: str, reviewed: list | None = None
     if reviewed is None:
         raise backlog.BacklogError("reviewed is required: pass the ids from a dry_run, "
                                    "after reading them; nothing was modified")
-    result = backlog.reconcile(config, id, reviewed=[str(r) for r in reviewed])
+    result = backlog.reconcile(config, id, reviewed=[str(r) for r in reviewed],
+                               expected_digest=None if inputs_digest is None else str(inputs_digest))
     result["path"] = str(Path(result["path"]).relative_to(config.brain_root))
     return result
 
@@ -864,6 +866,7 @@ TOOLS = {
             "dry_run": {"type": "boolean", "description": "only report status and the records changed since the last reconciliation; writes nothing"},
             "reviewed": {"type": "array", "items": {"type": "string"},
                          "description": "the `changes` from a dry_run, after reading each and updating the document; [] when there were none"},
+            "inputs_digest": {"type": "string", "description": "the `inputs_digest` from that dry_run; required with reviewed"},
         },
         "required": ["id"],
     }),

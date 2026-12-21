@@ -577,19 +577,23 @@ class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
     def test_dry_run_lists_changes_and_writes_nothing(self):
         before = self.entry()
         preview = self.tool(dry_run=True)
+        digest = preview.pop("inputs_digest")
+        self.assertRegex(digest, r"^[0-9a-f]{16}$")
         self.assertEqual(preview, {"status": "NEEDS_RECONCILIATION", "changes": self.changes,
                                    "first": False})
         self.assertEqual(self.entry()["reconciled_through"], before["reconciled_through"])
 
     def test_missing_partial_or_extra_reviewed_is_refused(self):
+        digest = self.tool(dry_run=True)["inputs_digest"]
         for reviewed in (None, [], self.changes[:1], [*self.changes, "project:project-x"]):
             with self.subTest(reviewed=reviewed):
                 with self.assertRaises(backlog.BacklogError):
-                    self.tool(reviewed=reviewed)
+                    self.tool(reviewed=reviewed, inputs_digest=digest)
                 self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
 
     def test_exact_reviewed_list_reconciles(self):
-        result = self.tool(reviewed=list(reversed(self.changes)))
+        digest = self.tool(dry_run=True)["inputs_digest"]
+        result = self.tool(reviewed=list(reversed(self.changes)), inputs_digest=digest)
         self.assertEqual(result["changes"], self.changes)
         self.assertFalse(result["path"].startswith("/"))
         self.assertEqual(self.entry()["status"], "VERIFIED")
@@ -599,7 +603,35 @@ class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
         self.project("alpha", project_body(next_actions="- new action", problems="- slow"))
         indexer.rebuild(self.config)
         with self.assertRaises(backlog.BacklogError):
-            self.tool(reviewed=preview["changes"])
+            self.tool(reviewed=preview["changes"], inputs_digest=preview["inputs_digest"])
+        self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
+
+    def test_a_listed_record_that_changes_again_after_the_dry_run_is_refused(self):
+        preview = self.tool(dry_run=True)
+        self.decision("decision-new-task", "proposed", "TASK, changed after it was read.")
+        indexer.rebuild(self.config)
+        self.assertEqual(self.tool(dry_run=True)["changes"], preview["changes"])   # same list...
+        with self.assertRaises(backlog.BacklogError) as ctx:                       # ...still refused
+            self.tool(reviewed=preview["changes"], inputs_digest=preview["inputs_digest"])
+        self.assertIn("changed since the dry run", str(ctx.exception))
+        self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
+
+    def test_missing_or_wrong_digest_is_refused(self):
+        for digest in (None, "", "0" * 16):
+            with self.subTest(digest=digest):
+                with self.assertRaises(backlog.BacklogError):
+                    self.tool(reviewed=self.changes, inputs_digest=digest)
+        self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
+
+    def test_agent_path_refuses_when_a_changed_record_is_no_longer_visible(self):
+        self.reconcile()                                  # decision-new-task now recorded
+        (self.vault.root / "40_DECISIONS" / "decision-new-task.md").unlink()
+        indexer.rebuild(self.config)
+        preview = self.tool(dry_run=True)
+        self.assertEqual((preview["changes"], preview["changes_not_shown"]), ([], 1))
+        with self.assertRaises(backlog.BacklogError) as ctx:
+            self.tool(reviewed=[], inputs_digest=preview["inputs_digest"])
+        self.assertIn("no longer visible", str(ctx.exception))
         self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
 
     def test_not_a_backlog_document_is_refused_in_dry_run_too(self):
@@ -609,10 +641,15 @@ class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
 
     def test_cli_dry_run_and_reviewed(self):
         rc, out = run_cli(["backlog", "reconcile", BACKLOG_ID, "--dry-run", "--json"], self.vault)
-        self.assertEqual((rc, json.loads(out)["changes"]), (0, self.changes))
-        rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, "--reviewed=" + self.changes[0]], self.vault)
+        preview = json.loads(out)
+        self.assertEqual((rc, preview["changes"]), (0, self.changes))
+        d = "--inputs-digest=" + preview["inputs_digest"]
+        rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, d, "--reviewed=" + self.changes[0]], self.vault)
         self.assertEqual(rc, 1)
         rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, "--reviewed=" + ",".join(self.changes)],
+                        self.vault)
+        self.assertEqual(rc, 1)                                     # no digest
+        rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, d, "--reviewed=" + ",".join(self.changes)],
                         self.vault)
         self.assertEqual(rc, 0)
         self.assertEqual(self.entry()["status"], "VERIFIED")
@@ -636,7 +673,7 @@ class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
                                   principal_id="principal-marcin")
         identity.create_principal(self.config, display_name="Ania", principal_id="principal-ania")
         ania = dataclasses.replace(self.config, acting_principal="principal-ania")
-        for kw in ({"dry_run": True}, {"reviewed": self.changes}):
+        for kw in ({"dry_run": True}, {"reviewed": self.changes, "inputs_digest": "x"}):
             with self.subTest(kw=kw):
                 with self.assertRaises(FileNotFoundError):
                     mcp_server.tool_reconcile_backlog(ania, BACKLOG_ID, **kw)
@@ -649,7 +686,8 @@ class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
         tr = mcp_bridge.TRANSLATORS["reconcile_backlog"]
         self.assertEqual(tr({"id": BACKLOG_ID, "dry_run": True})[0][-1], "--dry-run")
         self.assertEqual(tr({"id": BACKLOG_ID, "reviewed": []})[0][-1], "--reviewed=")
-        self.assertEqual(tr({"id": BACKLOG_ID, "reviewed": ["a", "b"]})[0][-1], "--reviewed=a,b")
+        self.assertEqual(tr({"id": BACKLOG_ID, "reviewed": ["a", "b"], "inputs_digest": "ab12"})[0][-2:],
+                         ["--inputs-digest=ab12", "--reviewed=a,b"])
         with self.assertRaises(ValueError):
             tr({"id": BACKLOG_ID})
 

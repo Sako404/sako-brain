@@ -34,10 +34,13 @@ command line and configuration format may change between minor versions.
 - MCP tool `reconcile_backlog` (also through the bridge; scope
   `brain.write`). `dry_run: true` returns the status and the records
   changed since the last reconciliation, writing nothing. Otherwise
-  `reviewed` must be exactly that list, and there must be an intact
-  earlier reconciliation to compare with; anything else is refused with
-  nothing written. CLI: `brain backlog reconcile <id> --dry-run` and
-  `--reviewed=<id>,...`. Same access rules as `reconcile`.
+  `reviewed` must be exactly that list, `inputs_digest` must be the dry
+  run's (so a record that changed again after it was read is refused),
+  no changed record may have become invisible, and there must be an
+  intact earlier reconciliation to compare with; anything else is
+  refused with nothing written. CLI: `brain backlog reconcile <id>
+  --dry-run`, then `--reviewed=<id>,... --inputs-digest=<digest>`. Same
+  access rules as `reconcile`.
 - `/session-close` and `/handoff`: after significant changes to next
   actions, unresolved issues or decisions, check with a dry run whether
   the backlog needs reconciling; never reconcile without reading what it

@@ -304,6 +304,7 @@ def _t_reconcile_backlog(a: dict):
     if a.get("reviewed") is None:
         raise ValueError("reviewed is required: pass the ids from a dry_run, after reading them")
     # `--reviewed=` form: an empty list must still reach the guard.
+    argv += [f"--inputs-digest={a.get('inputs_digest') or ''}"]
     return argv + [f"--reviewed={','.join(str(r) for r in a['reviewed'])}"], None
 
 

@@ -1511,8 +1511,13 @@ def cmd_backlog_reconcile(config: Config, args) -> int:
                 print(f"{args.id}: {preview['status']}" + (" (never reconciled)" if preview["first"] else ""))
                 for change in preview["changes"]:
                     print(f"  {change}")
+                if preview.get("changes_not_shown"):
+                    print(f"  and {preview['changes_not_shown']} record(s) deleted or not visible to you")
+                if preview.get("inputs_digest"):
+                    print(f"inputs_digest {preview['inputs_digest']}")
             return 0
-        result = backlog.reconcile(config, args.id, reviewed=reviewed)
+        result = backlog.reconcile(config, args.id, reviewed=reviewed,
+                                   expected_digest=args.inputs_digest or None)
     except (FileNotFoundError, update_mod.UpdateError, backlog.BacklogError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -2250,6 +2255,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_backlog_rec.add_argument("--reviewed", default=None,
                                help="Comma-separated ids of the changed records you reviewed; "
                                     "refused unless it is exactly the current list (use \"\" for none)")
+    p_backlog_rec.add_argument("--inputs-digest", default=None,
+                               help="With --reviewed: the inputs_digest from the dry run; refused if anything changed since")
 
     p_handoff = sub.add_parser("handoff", help="Project session handoff — write / show / list")
     handoff_sub = p_handoff.add_subparsers(dest="handoff_command", required=True)
