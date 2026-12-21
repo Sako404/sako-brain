@@ -281,17 +281,31 @@ def _collect_backlog(config: Config, include_restricted: bool) -> tuple[BacklogS
     finally:
         conn.close()
 
-    def _visible(row) -> bool:
+    def _visible(row) -> bool | None:
+        """True / False, or None when the record cannot be read (then its
+        visibility, and so whether it counts, is unknown)."""
         try:
             meta = frontmatter.parse_file(config.brain_root / row["path"]).meta
-        except (OSError, frontmatter.FrontmatterError):
-            return False
+        except (OSError, UnicodeDecodeError, frontmatter.FrontmatterError):
+            return None
         return visibility.can_view(config, config.acting_principal, meta)
 
     # Only handoffs the caller may see move the date rule (never reconciled
     # documents): another principal's private handoff must not show through.
-    handoff_dates = [d for row in rows if HANDOFF_TAG in (row["tags"] or "").split(",")
-                     if (d := _parse_date(row["updated"])) is not None and _visible(row)]
+    # An unreadable handoff is neither: a backlog older than it is UNKNOWN.
+    handoff_dates, unreadable_dates = [], []
+    for row in rows:
+        if HANDOFF_TAG not in (row["tags"] or "").split(","):
+            continue
+        d = _parse_date(row["updated"])
+        if d is None:
+            continue
+        seen = _visible(row)
+        if seen is None:
+            unreadable_dates.append(d)
+        elif seen:
+            handoff_dates.append(d)
+    newest_unreadable = max(unreadable_dates) if unreadable_dates else None
     newest_handoff = max(handoff_dates) if handoff_dates else None
 
     section = BacklogSection(newest_handoff=newest_handoff.isoformat() if newest_handoff else "")
@@ -327,7 +341,8 @@ def _collect_backlog(config: Config, include_restricted: bool) -> tuple[BacklogS
                         # Type only: the message may name another principal's record.
                         current[owner] = (None, f"inputs could not be read ({type(exc).__name__})")
                 inputs, error = current[owner]
-            status = backlog.assess(config, meta, updated, newest_handoff, inputs, error, viewer=viewer)
+            status = backlog.assess(config, meta, updated, newest_handoff, inputs, error, viewer=viewer,
+                                    newest_unreadable_handoff=newest_unreadable)
         section.entries.append({
             "id": row["id"], "title": row["title"], "path": row["path"],
             "updated": row["updated"] or "",

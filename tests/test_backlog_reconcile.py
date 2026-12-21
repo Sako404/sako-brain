@@ -369,6 +369,15 @@ class TestAccessControl(unittest.TestCase):
         self.assertEqual(entries[BACKLOG_ID]["basis"], "updated_date")
         self.assertFalse(entries[BACKLOG_ID]["stale"])
 
+    def test_an_unreadable_newer_handoff_makes_the_date_rule_unknown(self):
+        path = self.vault.root / "30_PROJECTS" / "ACTIVE" / "project-zeta-handoff.md"
+        indexer.rebuild(self.config)                     # indexed while readable...
+        path.write_bytes(path.read_bytes().replace(b"Ania's plan.", b"\xff\xfe broken"))  # ...then not
+        entries = {x["id"]: x for x in state.get_operational_state(self._as("principal-marcin")).backlog.entries}
+        e = entries[BACKLOG_ID]
+        self.assertEqual((e["status"], e["stale"], e["basis"]), ("UNKNOWN", True, "updated_date"))
+        self.assertNotIn("zeta", json.dumps(e))
+
     def test_hand_written_data_in_a_shared_document_is_unknown_and_names_nothing(self):
         path = self.vault.root / "30_PROJECTS" / "shared-backlog.md"
         path.write_text(path.read_text().replace(

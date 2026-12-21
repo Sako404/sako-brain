@@ -207,7 +207,8 @@ def _unknown(through: str, error: str) -> dict:
 
 
 def assess(config: Config, meta: dict, updated, newest_handoff, current: dict | None,
-           current_error: str | None, viewer: str | None = None) -> dict:
+           current_error: str | None, viewer: str | None = None,
+           newest_unreadable_handoff=None) -> dict:
     """The status fields `brain state` adds to one backlog entry. A document
     with no reconciliation marker at all keeps the earlier rule (older than
     the newest handoff), marked `basis: updated_date`. Any marker present
@@ -219,6 +220,11 @@ def assess(config: Config, meta: dict, updated, newest_handoff, current: dict | 
     through_raw = meta.get(RECONCILED_THROUGH)
     stored = meta.get(RECONCILED_INPUTS)
     if RECONCILED_THROUGH not in meta and RECONCILED_INPUTS not in meta:
+        if newest_unreadable_handoff and (updated is None or updated < newest_unreadable_handoff):
+            # A newer handoff exists but cannot be read: the date rule cannot
+            # say whether it is the caller's. Not named (it may not be).
+            return {"status": UNKNOWN, "basis": "updated_date", "reconciled_through": "",
+                    "changes": [], "error": "a newer handoff could not be read"}
         stale = bool(newest_handoff and (updated is None or updated < newest_handoff))
         status = NEEDS_RECONCILIATION if stale else VERIFIED
         return {"status": status, "basis": "updated_date", "reconciled_through": "",
