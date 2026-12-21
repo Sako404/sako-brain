@@ -174,8 +174,11 @@ and name it:
 - `brain state --json` is the deterministic, complete operational snapshot.
   Start there. Its `backlog` section lists documents tagged `backlog`
   (cross-project next actions); read each with `brain get` before saying what
-  is open, and say so when one is `stale` (last updated before the newest
-  handoff).
+  is open, and say so when one is not `VERIFIED`: `NEEDS_RECONCILIATION`
+  names the records that changed since it was last reconciled, `UNKNOWN`
+  means it could not be checked. After reviewing and updating a backlog
+  document, record that with `brain backlog reconcile <id>`; a plain edit
+  does not count as reconciling it.
 - `brain list --type <t> --status <s>` is the complete listing **by
   metadata**, read from canonical Markdown rather than the search index.
   Check `complete` before quoting a number: it is false for any page (the
