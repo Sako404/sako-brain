@@ -16,10 +16,27 @@ as a substitute for the metadata listing below.
 
 Its `backlog` section lists the documents tagged `backlog` (status
 `current`) — cross-project next-action lists whose items exist nowhere else
-in the snapshot. Read each one before reporting what is open. `stale: true`
-means it was last updated before the newest handoff (`newest_handoff`), so
-a later session may have changed state without re-sorting it: report that,
-and check the newer handoffs for what it misses.
+in the snapshot. Read each one before reporting what is open. Each entry
+has a `status`:
+
+- `VERIFIED`: nothing it summarises has changed since `reconciled_through`.
+- `NEEDS_RECONCILIATION`: something it summarises changed since then;
+  `changes` lists the records (`handoff:<id>`, `project:<id>`,
+  `decision:<id>`). Report that, and check those records for what it misses.
+- `UNKNOWN`: the comparison could not be made (`error` says why). Never
+  report it as up to date.
+
+What it summarises: each handoff's latest "Unresolved issues" and "Next
+logical action", each project record's "Next actions" and "Problems /
+limitations", and the open (`proposed`) decisions. A session that changes
+none of these does not make the backlog out of date. Reconciling is a
+separate, explicit step, `brain backlog reconcile <id>`, run after the
+document has been reviewed; editing the document does not reconcile it.
+
+A document never reconciled has `basis: updated_date` and keeps the earlier
+rule: out of step when last updated before the newest handoff
+(`newest_handoff`). `stale` is kept for older consumers and is true for
+every status other than `VERIFIED`.
 
 ### Step 2 — Enumerate by metadata
 

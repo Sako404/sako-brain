@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from . import __version__
+from . import backlog
+from . import frontmatter
 from . import gitops
 from . import validate
 from .handoff import HANDOFF_TAG, list_projects_with_handoffs
@@ -98,11 +100,15 @@ class HandoffsSection:
 class BacklogSection:
     # Documents tagged `backlog` (status current): the cross-project lists an
     # agent reads at session start. Only where they are and how fresh — the
-    # content stays in the note, read it by id. `stale` means the document was
-    # last updated before the newest handoff, i.e. a session recorded state
-    # in a handoff without re-sorting the backlog.
+    # content stays in the note, read it by id. Each entry carries `status`
+    # (VERIFIED / NEEDS_RECONCILIATION / UNKNOWN, see backlog.py), `basis`
+    # ("reconciliation" once `brain backlog reconcile` has run on it,
+    # "updated_date" before that: the earlier rule, older than the newest
+    # handoff), `reconciled_through`, and `changes` (ids of the records that
+    # changed since). `stale` stays for existing consumers: true for any
+    # status other than VERIFIED, so UNKNOWN is never read as in step.
     newest_handoff: str = ""
-    entries: list = field(default_factory=list)  # list[dict]: id/title/path/updated/stale
+    entries: list = field(default_factory=list)  # list[dict]: id/title/path/updated/stale/status/basis/reconciled_through/changes
 
 
 @dataclass
@@ -257,11 +263,11 @@ def _parse_date(value: str) -> date | None:
 
 
 def _collect_backlog(config: Config, include_restricted: bool) -> tuple[BacklogSection, int]:
-    """Backlog documents are found by tag, never by a fixed id or path, and
-    compared with the newest handoff by frontmatter dates only — the same
-    deterministic comparison `brain doctor` makes for a project's Current
-    state against its handoff. Restricted handoffs still count towards the
-    newest date: only a date leaves the index, never their content."""
+    """Backlog documents are found by tag, never by a fixed id or path. A
+    document reconciled with `brain backlog reconcile` is compared with the
+    fingerprints of what it summarises (backlog.py); one never reconciled
+    keeps the earlier rule, its `updated` date against the newest handoff.
+    Restricted records contribute only a date, never their content."""
     if not config.db_path.exists():
         return BacklogSection(), 0
     conn = connect(config)
@@ -280,6 +286,8 @@ def _collect_backlog(config: Config, include_restricted: bool) -> tuple[BacklogS
 
     section = BacklogSection(newest_handoff=newest_handoff.isoformat() if newest_handoff else "")
     omitted = 0
+    current = None        # backlog.current_inputs(), read once, only when needed
+    current_error = None
     for row in rows:
         if "backlog" not in (row["tags"] or "").split(","):
             continue
@@ -289,10 +297,23 @@ def _collect_backlog(config: Config, include_restricted: bool) -> tuple[BacklogS
             omitted += 1
             continue
         updated = _parse_date(row["updated"])
+        try:
+            meta = frontmatter.parse_file(config.brain_root / row["path"]).meta
+        except (OSError, frontmatter.FrontmatterError):
+            meta = {backlog.RECONCILED_INPUTS: {}, "_unreadable": True}
+        if backlog.RECONCILED_INPUTS in meta and current is None and current_error is None:
+            try:
+                current = backlog.current_inputs(config)
+            except Exception as exc:  # noqa: BLE001 — reported as UNKNOWN, never as in step
+                current_error = f"{type(exc).__name__}: {exc}"
+        status = backlog.assess(config, meta, updated, newest_handoff,
+                                None if meta.get("_unreadable") else current,
+                                "backlog document unreadable" if meta.get("_unreadable") else current_error)
         section.entries.append({
             "id": row["id"], "title": row["title"], "path": row["path"],
             "updated": row["updated"] or "",
-            "stale": bool(newest_handoff and (updated is None or updated < newest_handoff)),
+            "stale": status["status"] != backlog.VERIFIED,
+            **status,
         })
     return section, omitted
 

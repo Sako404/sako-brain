@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
+## Unreleased — backlog reconciliation replaces "older than the newest handoff"
+
+### Changed
+
+- A backlog document's freshness in `brain state` is now based on what it
+  summarises, not on dates. `brain backlog reconcile <id>` records
+  `reconciled_through` and a short fingerprint of each input: every
+  handoff's latest "Unresolved issues" and "Next logical action", every
+  project record's "Next actions" and "Problems / limitations", and every
+  open (`proposed`) decision. Restricted records contribute only their
+  `updated` date. Each backlog entry gains `status` (`VERIFIED`,
+  `NEEDS_RECONCILIATION`, `UNKNOWN`), `basis`, `reconciled_through` and
+  `changes` (ids of the records that changed). Implements option (c) of
+  decision-2026-12-13 on the stale rule. Before this, every handoff made
+  the backlog stale, whether or not it changed anything open, and any
+  write to the document cleared it, whether or not anyone had checked it.
+  That made TRON's Daily Brief check report a problem after normal agent
+  sessions.
+- Compatible: `stale` stays (true for every status but `VERIFIED`, so
+  `UNKNOWN` is never read as up to date), `schema_version` stays 1, and a
+  document never reconciled keeps the old date rule (`basis:
+  updated_date`) until its first reconciliation.
+- `backlog` is a WRITE command in the dispatcher's command policy.
+
 ## 0.27.1 — `brain project update --set category=...` also updates the registry
 
 - `category` is a registry field as well as a record field; `brain state` reads it from the registry (for example to keep `category: test` records out of production counts). Setting it with `--set` changed only the record, so the two disagreed silently. Found on production on 2026-12-20 while marking `project-mcp-bridge-livetest` as a test record. Regression test in `tests/test_review_regressions.py`.

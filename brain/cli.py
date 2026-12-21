@@ -1010,9 +1010,18 @@ def cmd_state(config: Config, args) -> int:
     if result.backlog.entries:
         print("Backlog (read before reporting what's open):")
         for b in result.backlog.entries:
-            stale = (f" — STALE, older than the newest handoff ({result.backlog.newest_handoff})"
-                     if b["stale"] else "")
-            print(f"  {b['id']}  updated {b['updated'] or '?'}{stale}")
+            status = b.get("status", "")
+            if b.get("basis") == "updated_date":
+                note = (f" — STALE, older than the newest handoff ({result.backlog.newest_handoff});"
+                        " never reconciled" if b["stale"] else " — never reconciled")
+            elif status == "NEEDS_RECONCILIATION":
+                note = (f" — NEEDS_RECONCILIATION since {b['reconciled_through']}: "
+                        + ", ".join(b["changes"]))
+            elif status == "UNKNOWN":
+                note = f" — UNKNOWN: {b.get('error', 'could not be checked')}"
+            else:
+                note = f" — VERIFIED, reconciled {b['reconciled_through']}"
+            print(f"  {b['id']}  updated {b['updated'] or '?'}{note}")
     print(f"Doctor problems: {result.doctor.problem_count} ({result.doctor.blocking_count} blocking)")
     print(f"Timeline (last {result.timeline_recent.window_days}d): {len(result.timeline_recent.entries)} entries")
     for e in result.timeline_recent.entries:
@@ -1483,6 +1492,30 @@ def cmd_memory_reject(config: Config, args) -> int:
         _emit_entry(entry)
         return 0
     print(f"Rejected {entry.id}.")
+    return 0
+
+
+def cmd_backlog_reconcile(config: Config, args) -> int:
+    from . import backlog
+    try:
+        result = backlog.reconcile(config, args.id)
+    except (FileNotFoundError, update_mod.UpdateError, backlog.BacklogError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    result["path"] = str(Path(result["path"]).relative_to(config.brain_root))
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    counts = ", ".join(f"{k} {v}" for k, v in result["inputs"].items())
+    print(f"Reconciled {result['path']} through {result['reconciled_through']} ({counts})")
+    if result["first"]:
+        print("First reconciliation: from now on the backlog is compared with these inputs.")
+    elif result["changes"]:
+        print("Taken in since the previous reconciliation:")
+        for change in result["changes"]:
+            print(f"  {change}")
+    else:
+        print("Nothing had changed since the previous reconciliation.")
     return 0
 
 
@@ -2187,6 +2220,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_memory_reject.add_argument("--note", default="", help="Why it was rejected")
     p_memory_reject.add_argument("--json", action="store_true", help="Emit JSON on stdout")
 
+    p_backlog = sub.add_parser("backlog", help="Backlog documents — reconcile")
+    backlog_sub = p_backlog.add_subparsers(dest="backlog_command", required=True)
+    p_backlog_rec = backlog_sub.add_parser(
+        "reconcile",
+        help="Record that a backlog document was checked against every handoff's open items, "
+             "project Next actions / Problems and open decisions as they stand now. Run it after "
+             "reviewing and updating the document, not instead of it")
+    p_backlog_rec.add_argument("id", help="Backlog document id (tag backlog, status current)")
+    p_backlog_rec.add_argument("--json", action="store_true", help="Emit JSON on stdout")
+
     p_handoff = sub.add_parser("handoff", help="Project session handoff — write / show / list")
     handoff_sub = p_handoff.add_subparsers(dest="handoff_command", required=True)
     p_handoff_write = handoff_sub.add_parser("write", help="Prepend a new session section (reads a JSON payload from stdin; optional \"source\" field names the writing client, default \"cli\")")
@@ -2545,6 +2588,9 @@ def _dispatch(config: Config, args, parser) -> int:
             return cmd_memory_accept(config, args)
         if args.memory_command == "reject":
             return cmd_memory_reject(config, args)
+    if args.command == "backlog":
+        if args.backlog_command == "reconcile":
+            return cmd_backlog_reconcile(config, args)
     if args.command == "handoff":
         if args.handoff_command == "write":
             return cmd_handoff_write(config, args)
