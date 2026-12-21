@@ -3,9 +3,12 @@ installer and doctor. Every install/uninstall test asserts merge-safety:
 content this installer does not own must survive byte-for-byte."""
 from __future__ import annotations
 
+import io
 import json
+import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from brain import integrations_cli as ic
@@ -227,6 +230,44 @@ class TestProjectPathsPresent(unittest.TestCase):
         self.assertIn("1 of 2", check["detail"])
         self.assertIn("project-gone: /nonexistent/gone", check["detail"])
 
+    def test_path_on_another_host_is_not_checked_here_and_said_so(self):
+        check = ic._check_project_paths_present(self._state(
+            {"id": "project-a", "path": str(self.present), "status": "active"},
+            {"id": "project-opengym", "path": "/nonexistent-host/APPS/opengym", "status": "active"},
+        ), ("/nonexistent-host/APPS",))
+        self.assertTrue(check["ok"])
+        self.assertIn("1 active/planned/on-hold", check["detail"])
+        self.assertIn("not checked on this host: 1 on another host", check["detail"])
+        self.assertIn("project-opengym: /nonexistent-host/APPS/opengym", check["detail"])
+
+    def test_remote_prefix_does_not_hide_a_missing_client_path(self):
+        check = ic._check_project_paths_present(self._state(
+            {"id": "project-gone", "path": "/nonexistent/gone", "status": "active"},
+            {"id": "project-near", "path": "/nonexistent-host/APPSX/near", "status": "active"},
+            {"id": "project-srv", "path": "/nonexistent-host/APPS/srv", "status": "active"},
+        ), ("/nonexistent-host/APPS",))
+        self.assertFalse(check["ok"])
+        self.assertIn("2 of 2", check["detail"])
+        self.assertIn("project-gone", check["detail"])
+        self.assertIn("project-near", check["detail"])  # a prefix is a whole directory
+        self.assertIn("not checked on this host: 1", check["detail"])
+
+    def test_run_doctor_uses_the_client_config_prefixes(self):
+        from unittest.mock import patch, MagicMock
+
+        state = json.dumps(self._state({"id": "project-srv", "path": "/nonexistent-host/APPS/srv",
+                                        "status": "active"}))
+        fake_state_proc = MagicMock(returncode=0, stdout=state, stderr="")
+        fake_bridge_proc = MagicMock(returncode=0, stdout="", stderr="")
+        for prefixes, expected in (((), [False]), (("/nonexistent-host/APPS",), [True])):
+            cfg = MagicMock(ssh_user="u", server="s", ssh_port="22", remote_project_paths=prefixes)
+            with patch.object(ic.remote, "load_client_config", return_value=cfg), \
+                 patch.object(ic, "_run_brain_capture", return_value=fake_state_proc), \
+                 patch("subprocess.run", return_value=fake_bridge_proc):
+                report = ic.run_doctor()
+            got = [c["ok"] for c in report["checks"] if c["name"] == "project_paths_present"]
+            self.assertEqual(got, expected)
+
     def test_run_doctor_checks_paths_only_with_a_remote_configured(self):
         from unittest.mock import patch, MagicMock
 
@@ -242,6 +283,44 @@ class TestProjectPathsPresent(unittest.TestCase):
             got = [c["ok"] for c in report["checks"] if c["name"] == "project_paths_present"]
             self.assertEqual(got, expected)
 
+
+
+class TestSetupKeepsRemoteProjectPaths(unittest.TestCase):
+    """Re-running `brain setup` rewrites client.toml from its arguments; the
+    owner's remote_project_paths has no option there and must survive."""
+
+    def setUp(self):
+        import argparse
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.key = root / "key"; self.key.write_text("k"); self.key.chmod(0o600)
+        self.kh = root / "known_hosts"; self.kh.write_text("host ssh-ed25519 AAAA\n")
+        self.env = {"XDG_CONFIG_HOME": str(root / "cfg")}
+        self.args = argparse.Namespace(
+            show_host_key=False, server="brain.example.invalid", user="brain", port=2222,
+            read_identity=str(self.key), write_identity=None, known_hosts_file=str(self.kh),
+            profile=None, json=False)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _setup(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, self.env), redirect_stdout(io.StringIO()):
+            self.assertEqual(ic.cmd_setup(self.args), 0)
+            return ic.remote.load_client_config()
+
+    def test_rerun_keeps_remote_project_paths(self):
+        self._setup()
+        path = Path(self.env["XDG_CONFIG_HOME"]) / "sako-brain" / "client.toml"
+        path.write_text(path.read_text() + 'remote_project_paths = ["/mnt/APPS"]\n')
+        self.args.port = 22  # something setup itself does change
+        cfg = self._setup()
+        self.assertEqual(cfg.remote_project_paths, ("/mnt/APPS",))
+        self.assertEqual(cfg.ssh_port, "22")
+
+    def test_first_setup_has_none(self):
+        self.assertEqual(self._setup().remote_project_paths, ())
 
 
 class TestStaleSkillLinks(unittest.TestCase):

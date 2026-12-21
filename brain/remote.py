@@ -57,6 +57,11 @@ class ClientConfig:
     identity_file: str
     write_identity_file: str | None = None
     profile: str | None = None
+    # Path prefixes of registered projects that live on another host (the
+    # server's own datasets, say). `brain integration doctor` leaves them
+    # unchecked here, as the server's `brain doctor` does every project path
+    # (BRAIN_REMOTE_PROJECT_PATHS); paths outside them are checked as before.
+    remote_project_paths: tuple[str, ...] = ()
 
     @property
     def effective_write_identity(self) -> str:
@@ -103,6 +108,7 @@ def load_client_config(path: Path | None = None) -> ClientConfig | None:
             write_identity_file=(str(data["write_identity_file"])
                                   if data.get("write_identity_file") else None),
             profile=(str(data["profile"]) if data.get("profile") else None),
+            remote_project_paths=_remote_project_paths(p, data.get("remote_project_paths", [])),
         )
     except KeyError as exc:
         raise RemoteConfigError(
@@ -113,6 +119,14 @@ def load_client_config(path: Path | None = None) -> ClientConfig | None:
 
 class RemoteConfigError(RuntimeError):
     pass
+
+
+def _remote_project_paths(p: Path, value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(
+            isinstance(v, str) and v.startswith("/") and v.rstrip("/") for v in value):
+        raise RemoteConfigError(f"{p}: remote_project_paths must be a list of absolute "
+                                "path prefixes, other than /")
+    return tuple(v.rstrip("/") for v in value)
 
 
 def _host_alias(is_write: bool) -> str:
@@ -177,6 +191,10 @@ def render_client_toml(cfg: ClientConfig) -> str:
         lines.append(f"write_identity_file = {_toml_str(cfg.write_identity_file)}")
     if cfg.profile:
         lines.append(f"profile = {_toml_str(cfg.profile)}")
+    if cfg.remote_project_paths:
+        lines.append("# Project paths under these prefixes live on another host:")
+        lines.append("# `brain integration doctor` does not check them here.")
+        lines.append("remote_project_paths = [" + ", ".join(_toml_str(v) for v in cfg.remote_project_paths) + "]")
     return "\n".join(lines) + "\n"
 
 

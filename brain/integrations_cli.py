@@ -133,7 +133,14 @@ def cmd_setup(args) -> int:
             print(f"Warning: {f} is readable by group/other (mode {oct(mode)}) — "
                   f"consider `chmod 600 {f}`.", file=sys.stderr)
 
+    # The owner's remote_project_paths has no setup option: keep it from the
+    # config being replaced (an unreadable config has nothing to keep).
+    try:
+        previous = remote.load_client_config()
+    except (remote.RemoteConfigError, OSError, ValueError):
+        previous = None
     cfg = remote.ClientConfig(
+        remote_project_paths=previous.remote_project_paths if previous else (),
         server=args.server,
         ssh_user=args.user,
         ssh_port=str(args.port or 22),
@@ -538,17 +545,30 @@ def _run_brain_capture(argv: list[str], timeout: float = 20.0):
 _PATH_CHECKED_STATUSES = ("active", "planned", "on-hold")
 
 
-def _check_project_paths_present(state: dict) -> dict:
+def _on_other_host(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == pre or path.startswith(pre + "/") for pre in prefixes)
+
+
+def _check_project_paths_present(state: dict, remote_prefixes: tuple[str, ...] = ()) -> dict:
+    """Live project paths must exist on this client. Paths under the client
+    config's remote_project_paths live on another host and are left
+    unchecked here, and said so, as the server's own doctor does."""
     entries = (state.get("projects") or {}).get("entries") or []
-    checked = [e for e in entries if e.get("path") and e.get("status") in _PATH_CHECKED_STATUSES]
+    live = [e for e in entries if e.get("path") and e.get("status") in _PATH_CHECKED_STATUSES]
+    elsewhere = [e for e in live if _on_other_host(e["path"], remote_prefixes)]
+    checked = [e for e in live if e not in elsewhere]
     missing = [e for e in checked if not Path(e["path"]).exists()]
+    note = ""
+    if elsewhere:
+        note = (f"; not checked on this host: {len(elsewhere)} on another host (remote_project_paths) — "
+                + "; ".join(f"{e.get('id')}: {e['path']}" for e in elsewhere))
     if missing:
         listed = "; ".join(f"{e.get('id')}: {e['path']}" for e in missing)
         return _check("project_paths_present", False,
                       f"{len(missing)} of {len(checked)} active/planned/on-hold project path(s) "
-                      f"missing on this host — {listed}")
+                      f"missing on this host — {listed}{note}")
     return _check("project_paths_present", True,
-                  f"{len(checked)} active/planned/on-hold project path(s) present on this host")
+                  f"{len(checked)} active/planned/on-hold project path(s) present on this host{note}")
 
 
 def run_doctor(target: str | None = None) -> dict:
@@ -607,7 +627,7 @@ def run_doctor(target: str | None = None) -> dict:
     # The canonical server cannot see project paths (its `brain doctor`
     # skips them), so this client is where they get checked.
     if client_cfg is not None and isinstance(state, dict):
-        checks.append(_check_project_paths_present(state))
+        checks.append(_check_project_paths_present(state, client_cfg.remote_project_paths))
 
     bridge_proc = subprocess.run(
         [sys.executable, "-m", "brain.mcp_bridge"],
