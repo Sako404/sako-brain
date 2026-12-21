@@ -29,6 +29,22 @@ command line and configuration format may change between minor versions.
   updated_date`) until its first reconciliation.
 - `backlog` is a WRITE command in the dispatcher's command policy.
 
+### Security (review of PR #93, fixed before any release)
+
+- Reconciliation inputs are only the records the reconciling principal may
+  see (`visibility.can_view` on each record's live frontmatter); another
+  principal's records contribute nothing, not even their id. Only the
+  owner of a backlog document may reconcile it, and only while no one else
+  can read it (empty `audience`); a reconciled document cannot be shared
+  or given to another owner. `brain state` lists only backlog documents
+  the caller can see, names a change only if the caller can see that
+  record now (the rest are counted in `changes_not_shown`), and moves the
+  date rule only with handoffs the caller can see. Errors carry the
+  exception type, never a message that could name an unseen record.
+- Once a document has any reconciliation marker, missing, null or
+  malformed `reconciled_through` / `reconciled_inputs` is `UNKNOWN`, never
+  the date rule and never `VERIFIED`.
+
 ## 0.27.1 — `brain project update --set category=...` also updates the registry
 
 - `category` is a registry field as well as a record field; `brain state` reads it from the registry (for example to keep `category: test` records out of production counts). Setting it with `--set` changed only the record, so the two disagreed silently. Found on production on 2026-12-20 while marking `project-mcp-bridge-livetest` as a test record. Regression test in `tests/test_review_regressions.py`.
