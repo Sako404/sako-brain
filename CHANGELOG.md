@@ -46,6 +46,13 @@ command line and configuration format may change between minor versions.
   the backlog needs reconciling; never reconcile without reading what it
   lists.
 
+### Fixed
+
+- `brain remember` (and the handoff `source` field) wrote free-text
+  frontmatter values unquoted: a source containing ": " or "#" made the
+  note invalid YAML, unreadable and unindexed. Values are now quoted when
+  YAML needs it (`frontmatter.yaml_value`).
+
 ### Security (review of PR #93, fixed before any release)
 
 - Reconciliation inputs are only the records the reconciling principal may

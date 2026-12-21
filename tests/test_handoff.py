@@ -57,6 +57,13 @@ class TestHandoff(unittest.TestCase):
         )
         self.assertIn("source: codex", path.read_text())
 
+    def test_source_with_yaml_special_characters_stays_readable(self):
+        sections = handoff.HandoffSections(attempted="Implement feature X")
+        src = "claude-code: session #2, it's"
+        path = handoff.write(self.config, "project-example", sections,
+                             session_date="2026-07-01", source=src)
+        self.assertEqual(frontmatter.parse_file(path).meta["source"], src)
+
     def test_second_write_prepends_and_keeps_history(self):
         sections1 = handoff.HandoffSections(attempted="Session one work")
         handoff.write(self.config, "project-example", sections1, session_date="2026-07-01")

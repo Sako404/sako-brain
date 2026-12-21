@@ -71,6 +71,10 @@ def capture(config: Config, type_: str, title: str, text: str = "", tags: list[s
     if not frontmatter.is_memory_path(dest, config.brain_root):
         raise ValueError("ordinary memory cannot target protected or outside-vault paths")
 
+    y = frontmatter.yaml_value
+    # A plain ISO date stays unquoted, so it still parses as a date.
+    date_value = source_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", source_date or "") else y(source_date)
+
     meta_lines = [
         "---",
         f"id: {dest.stem}",
@@ -80,16 +84,16 @@ def capture(config: Config, type_: str, title: str, text: str = "", tags: list[s
         f"status: {'open' if type_ == 'idea' else ''}".rstrip(),
         f"created: {today}",
         f"updated: {today}",
-        f"people: {people or []}",
-        f"projects: {projects or []}",
-        f"tags: {tags or []}",
+        f"people: {y(people or [])}",
+        f"projects: {y(projects or [])}",
+        f"tags: {y(tags or [])}",
         f"sensitivity: {sensitivity}",
-        f"source: {source}",
-        f"source_date: {source_date}",
+        f"source: {y(source)}".rstrip(),
+        f"source_date: {date_value}".rstrip(),
         f"confidence: {confidence}",
         "aliases: []",
         f"owner_principal: {visibility.id_to_ref(config.acting_principal)}",
-        f"audience: {audience or []}",
+        f"audience: {y(audience or [])}",
         "---",
         "",
         f"# {title}",
