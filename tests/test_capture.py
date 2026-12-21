@@ -22,6 +22,25 @@ class TestCapture(unittest.TestCase):
         self.assertEqual(note.type, "fact")
         self.assertEqual(note.id, "fact-test-fact")
 
+    def test_yaml_special_characters_in_fields_are_escaped(self):
+        # 2026-12-21: a source with ": " produced invalid YAML, so the note
+        # could not be read or indexed and `brain doctor` reported it.
+        values = {
+            "source": "claude-code session 2026-12-21, audyt read-only: TRON main 1423d4f, ćwiczenie",
+            "source_date": "#not a comment: really",
+            "tags": ["plain", "key: value", "#hash", "it's", "yes"],
+            "people": ['quote "inside"'],
+            "projects": ["[bracket]"],
+        }
+        path = capture.capture(self.config, type_="knowledge", title="Escaping", **values)
+        note = parse_file(path)                       # raises on invalid YAML
+        for key, value in values.items():
+            with self.subTest(key=key):
+                self.assertEqual(note.meta[key], value)
+        plain = parse_file(capture.capture(self.config, type_="fact", title="Plain",
+                                           source="cli", source_date="2026-12-21"))
+        self.assertEqual((plain.meta["source"], str(plain.meta["source_date"])), ("cli", "2026-12-21"))
+
     def test_captured_idea_starts_open_and_other_types_stay_unreviewed(self):
         idea = parse_file(capture.capture(self.config, type_="idea", title="Family calendar"))
         self.assertEqual(idea.type, "idea")

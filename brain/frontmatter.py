@@ -129,6 +129,15 @@ def parse_file(path: Path) -> Note:
     return parse_text(text, path)
 
 
+def yaml_value(value) -> str:
+    """One value for a hand-written frontmatter line, quoted when YAML needs
+    it (a ': ' or '#' in free text made a note unreadable). Empty stays empty."""
+    if value in ("", None):
+        return ""
+    out = yaml.safe_dump(value, default_flow_style=True, allow_unicode=True, width=10**9)
+    return out.removesuffix("\n").removesuffix("\n...").strip()
+
+
 def render(note: Note) -> str:
     yaml_block = yaml.safe_dump(note.meta, sort_keys=False, allow_unicode=True).rstrip("\n")
     return f"{FRONTMATTER_DELIM}\n{yaml_block}\n{FRONTMATTER_DELIM}\n\n{note.body.lstrip(chr(10))}"

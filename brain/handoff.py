@@ -86,7 +86,7 @@ def _frontmatter(config: Config, project_id: str, entry, today: str, source: str
         f"projects: [{project_id}]\n"
         f"tags: [{HANDOFF_TAG}]\n"
         "sensitivity: normal\n"
-        f"source: {source}\n"
+        f"source: {frontmatter.yaml_value(source)}\n"
         f"source_date: {today}\n"
         "confidence: fact\n"
         "aliases: []\n"
