@@ -3,9 +3,12 @@ installer and doctor. Every install/uninstall test asserts merge-safety:
 content this installer does not own must survive byte-for-byte."""
 from __future__ import annotations
 
+import io
 import json
+import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from brain import integrations_cli as ic
@@ -280,6 +283,44 @@ class TestProjectPathsPresent(unittest.TestCase):
             got = [c["ok"] for c in report["checks"] if c["name"] == "project_paths_present"]
             self.assertEqual(got, expected)
 
+
+
+class TestSetupKeepsRemoteProjectPaths(unittest.TestCase):
+    """Re-running `brain setup` rewrites client.toml from its arguments; the
+    owner's remote_project_paths has no option there and must survive."""
+
+    def setUp(self):
+        import argparse
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.key = root / "key"; self.key.write_text("k"); self.key.chmod(0o600)
+        self.kh = root / "known_hosts"; self.kh.write_text("host ssh-ed25519 AAAA\n")
+        self.env = {"XDG_CONFIG_HOME": str(root / "cfg")}
+        self.args = argparse.Namespace(
+            show_host_key=False, server="brain.example.invalid", user="brain", port=2222,
+            read_identity=str(self.key), write_identity=None, known_hosts_file=str(self.kh),
+            profile=None, json=False)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _setup(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, self.env), redirect_stdout(io.StringIO()):
+            self.assertEqual(ic.cmd_setup(self.args), 0)
+            return ic.remote.load_client_config()
+
+    def test_rerun_keeps_remote_project_paths(self):
+        self._setup()
+        path = Path(self.env["XDG_CONFIG_HOME"]) / "sako-brain" / "client.toml"
+        path.write_text(path.read_text() + 'remote_project_paths = ["/mnt/APPS"]\n')
+        self.args.port = 22  # something setup itself does change
+        cfg = self._setup()
+        self.assertEqual(cfg.remote_project_paths, ("/mnt/APPS",))
+        self.assertEqual(cfg.ssh_port, "22")
+
+    def test_first_setup_has_none(self):
+        self.assertEqual(self._setup().remote_project_paths, ())
 
 
 class TestStaleSkillLinks(unittest.TestCase):

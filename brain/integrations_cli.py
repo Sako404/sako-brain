@@ -133,7 +133,14 @@ def cmd_setup(args) -> int:
             print(f"Warning: {f} is readable by group/other (mode {oct(mode)}) — "
                   f"consider `chmod 600 {f}`.", file=sys.stderr)
 
+    # The owner's remote_project_paths has no setup option: keep it from the
+    # config being replaced (an unreadable config has nothing to keep).
+    try:
+        previous = remote.load_client_config()
+    except (remote.RemoteConfigError, OSError, ValueError):
+        previous = None
     cfg = remote.ClientConfig(
+        remote_project_paths=previous.remote_project_paths if previous else (),
         server=args.server,
         ssh_user=args.user,
         ssh_port=str(args.port or 22),

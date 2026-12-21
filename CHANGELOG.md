@@ -14,8 +14,8 @@ command line and configuration format may change between minor versions.
   missing. The client config takes an optional `remote_project_paths` list of
   absolute path prefixes; live project paths under them are listed as "not
   checked on this host", as the server's own `brain doctor` does for every
-  project path. Paths outside them are checked as before. `brain setup`
-  does not write the key, so re-running it drops it.
+  project path. Paths outside them are checked as before. Re-running
+  `brain setup` keeps the key from the config it replaces.
 
 ## 0.28.0 — backlog reconciliation replaces "older than the newest handoff"
 
