@@ -72,6 +72,8 @@ def capture(config: Config, type_: str, title: str, text: str = "", tags: list[s
         raise ValueError("ordinary memory cannot target protected or outside-vault paths")
 
     y = frontmatter.yaml_value
+    # A plain ISO date stays unquoted, so it still parses as a date.
+    date_value = source_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", source_date or "") else y(source_date)
 
     meta_lines = [
         "---",
@@ -87,7 +89,7 @@ def capture(config: Config, type_: str, title: str, text: str = "", tags: list[s
         f"tags: {y(tags or [])}",
         f"sensitivity: {sensitivity}",
         f"source: {y(source)}".rstrip(),
-        f"source_date: {source_date if re.fullmatch(r'\d{4}-\d{2}-\d{2}', source_date or '') else y(source_date)}".rstrip(),
+        f"source_date: {date_value}".rstrip(),
         f"confidence: {confidence}",
         "aliases: []",
         f"owner_principal: {visibility.id_to_ref(config.acting_principal)}",
