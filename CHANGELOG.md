@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/) — with the pre-1.0 caveat that the
 command line and configuration format may change between minor versions.
 
+## Unreleased
+
+### Fixed
+
+- `brain integration doctor` no longer reports a registered project whose
+  path lives on another host (for example a dataset on the Brain server) as
+  missing. The client config takes an optional `remote_project_paths` list of
+  absolute path prefixes; live project paths under them are listed as "not
+  checked on this host", as the server's own `brain doctor` does for every
+  project path. Paths outside them are checked as before. `brain setup`
+  does not write the key, so re-running it drops it.
+
 ## 0.28.0 — backlog reconciliation replaces "older than the newest handoff"
 
 ### Changed

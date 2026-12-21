@@ -227,6 +227,44 @@ class TestProjectPathsPresent(unittest.TestCase):
         self.assertIn("1 of 2", check["detail"])
         self.assertIn("project-gone: /nonexistent/gone", check["detail"])
 
+    def test_path_on_another_host_is_not_checked_here_and_said_so(self):
+        check = ic._check_project_paths_present(self._state(
+            {"id": "project-a", "path": str(self.present), "status": "active"},
+            {"id": "project-opengym", "path": "/nonexistent-host/APPS/opengym", "status": "active"},
+        ), ("/nonexistent-host/APPS",))
+        self.assertTrue(check["ok"])
+        self.assertIn("1 active/planned/on-hold", check["detail"])
+        self.assertIn("not checked on this host: 1 on another host", check["detail"])
+        self.assertIn("project-opengym: /nonexistent-host/APPS/opengym", check["detail"])
+
+    def test_remote_prefix_does_not_hide_a_missing_client_path(self):
+        check = ic._check_project_paths_present(self._state(
+            {"id": "project-gone", "path": "/nonexistent/gone", "status": "active"},
+            {"id": "project-near", "path": "/nonexistent-host/APPSX/near", "status": "active"},
+            {"id": "project-srv", "path": "/nonexistent-host/APPS/srv", "status": "active"},
+        ), ("/nonexistent-host/APPS",))
+        self.assertFalse(check["ok"])
+        self.assertIn("2 of 2", check["detail"])
+        self.assertIn("project-gone", check["detail"])
+        self.assertIn("project-near", check["detail"])  # a prefix is a whole directory
+        self.assertIn("not checked on this host: 1", check["detail"])
+
+    def test_run_doctor_uses_the_client_config_prefixes(self):
+        from unittest.mock import patch, MagicMock
+
+        state = json.dumps(self._state({"id": "project-srv", "path": "/nonexistent-host/APPS/srv",
+                                        "status": "active"}))
+        fake_state_proc = MagicMock(returncode=0, stdout=state, stderr="")
+        fake_bridge_proc = MagicMock(returncode=0, stdout="", stderr="")
+        for prefixes, expected in (((), [False]), (("/nonexistent-host/APPS",), [True])):
+            cfg = MagicMock(ssh_user="u", server="s", ssh_port="22", remote_project_paths=prefixes)
+            with patch.object(ic.remote, "load_client_config", return_value=cfg), \
+                 patch.object(ic, "_run_brain_capture", return_value=fake_state_proc), \
+                 patch("subprocess.run", return_value=fake_bridge_proc):
+                report = ic.run_doctor()
+            got = [c["ok"] for c in report["checks"] if c["name"] == "project_paths_present"]
+            self.assertEqual(got, expected)
+
     def test_run_doctor_checks_paths_only_with_a_remote_configured(self):
         from unittest.mock import patch, MagicMock
 

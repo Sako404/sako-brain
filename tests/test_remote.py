@@ -179,6 +179,37 @@ class TestClientTomlRoundTrip(unittest.TestCase):
         self.assertEqual(loaded.identity_file, cfg.identity_file)
 
 
+class TestRemoteProjectPaths(unittest.TestCase):
+    """Optional client key: project path prefixes that live on another host
+    (2026-12-21, openGym's data on the server)."""
+
+    def _load(self, extra: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client.toml"
+            path.write_text('server = "s"\nidentity_file = "/k"\n' + extra, encoding="utf-8")
+            return remote.load_client_config(path)
+
+    def test_absent_means_none(self):
+        self.assertEqual(self._load("").remote_project_paths, ())
+
+    def test_list_is_read_and_trailing_slash_dropped(self):
+        cfg = self._load('remote_project_paths = ["/mnt/APPS/", "/srv/x"]\n')
+        self.assertEqual(cfg.remote_project_paths, ("/mnt/APPS", "/srv/x"))
+
+    def test_bad_values_are_refused(self):
+        for bad in ('"/mnt/APPS"', '["relative/path"]', '["/"]', '[1]'):
+            with self.assertRaises(remote.RemoteConfigError, msg=bad):
+                self._load(f"remote_project_paths = {bad}\n")
+
+    def test_round_trips(self):
+        cfg = remote.ClientConfig(server="s", ssh_user="u", ssh_port="22", identity_file="/k",
+                                  remote_project_paths=("/mnt/APPS",))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client.toml"
+            path.write_text(remote.render_client_toml(cfg), encoding="utf-8")
+            self.assertEqual(remote.load_client_config(path).remote_project_paths, ("/mnt/APPS",))
+
+
 class TestProxyToRemoteDelegation(unittest.TestCase):
     """Stage 2 (multi-user visibility, gateway delegation): proxy_to_remote
     is what the remote gateway's own `brain` client process uses to reach
