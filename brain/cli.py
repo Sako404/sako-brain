@@ -1015,12 +1015,16 @@ def cmd_state(config: Config, args) -> int:
                 note = (f" — STALE, older than the newest handoff ({result.backlog.newest_handoff});"
                         " never reconciled" if b["stale"] else " — never reconciled")
             elif status == "NEEDS_RECONCILIATION":
+                parts = list(b["changes"])
+                if b.get("changes_not_shown"):
+                    parts.append(f"{b['changes_not_shown']} record(s) deleted or not visible to you")
                 note = (f" — NEEDS_RECONCILIATION since {b['reconciled_through']}: "
-                        + ", ".join(b["changes"]))
+                        + ", ".join(parts))
             elif status == "UNKNOWN":
                 note = f" — UNKNOWN: {b.get('error', 'could not be checked')}"
             else:
-                note = f" — VERIFIED, reconciled {b['reconciled_through']}"
+                note = (f" — VERIFIED, reconciled {b['reconciled_through']}"
+                        + (f" (records visible to {b['covers_principal']})" if b.get("covers_principal") else ""))
             print(f"  {b['id']}  updated {b['updated'] or '?'}{note}")
     print(f"Doctor problems: {result.doctor.problem_count} ({result.doctor.blocking_count} blocking)")
     print(f"Timeline (last {result.timeline_recent.window_days}d): {len(result.timeline_recent.entries)} entries")
@@ -1510,10 +1514,12 @@ def cmd_backlog_reconcile(config: Config, args) -> int:
     print(f"Reconciled {result['path']} through {result['reconciled_through']} ({counts})")
     if result["first"]:
         print("First reconciliation: from now on the backlog is compared with these inputs.")
-    elif result["changes"]:
+    elif result["changes"] or result.get("changes_not_shown"):
         print("Taken in since the previous reconciliation:")
         for change in result["changes"]:
             print(f"  {change}")
+        if result.get("changes_not_shown"):
+            print(f"  and {result['changes_not_shown']} record(s) since deleted or no longer visible to you")
     else:
         print("Nothing had changed since the previous reconciliation.")
     return 0

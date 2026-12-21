@@ -15,7 +15,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from brain import backlog, indexer, state, update, validate
+from brain import backlog, frontmatter, indexer, state, update, validate
 from tests.helpers import TempVault
 from tests.test_cli_state import run_cli
 
@@ -401,6 +401,78 @@ class TestAccessControl(unittest.TestCase):
             backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
         self.assertNotIn("ania", str(caught.exception))
         self.assertNotIn("reconciled_inputs", self._raw("30_PROJECTS/_next-actions.md"))
+
+    # -- visibility changing after a reconciliation (GO 2026-12-21, item 1) --
+
+    def _group_record(self):
+        from brain import identity
+        identity.create_group(self.config, display_name="Household", group_id="group-household")
+        self.vault.write_note("40_DECISIONS", "decision-household.md", id="decision-household",
+                              type="decision", status="proposed", body="Household task.",
+                              owner_principal="principal:ania", audience=["group:household"])
+        indexer.rebuild(self.config)
+
+    def test_joining_a_group_after_reconcile_shows_the_new_records(self):
+        from brain import identity
+        self._group_record()
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.assertNotIn("decision-household", self._raw("30_PROJECTS/_next-actions.md"))
+        self.assertEqual(self._state_entries()[BACKLOG_ID]["status"], "VERIFIED")
+        identity.add_group_member(self.config, "group-household", "principal-marcin")
+        e = self._state_entries()[BACKLOG_ID]
+        self.assertEqual((e["status"], e["changes"]), ("NEEDS_RECONCILIATION", ["decision:decision-household"]))
+
+    def test_leaving_a_group_after_reconcile_is_never_verified_and_names_nothing(self):
+        from brain import identity
+        self._group_record()
+        identity.add_group_member(self.config, "group-household", "principal-marcin")
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        identity.remove_group_member(self.config, "group-household", "principal-marcin")
+        e = self._state_entries()[BACKLOG_ID]
+        self.assertEqual((e["status"], e["stale"], e["changes"], e["changes_not_shown"]),
+                         ("NEEDS_RECONCILIATION", True, [], 1))
+        from tests.test_cli_update import run_cli as run_as
+        rc, out = run_as(["state"], self.vault, acting_principal="principal-marcin")
+        line = next(l for l in out.splitlines() if l.strip().startswith(BACKLOG_ID))
+        self.assertIn("1 record(s) deleted or not visible to you", line)
+        self.assertNotIn("decision-household", line)
+
+    def test_a_record_newly_shared_with_the_owner_is_a_change(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.vault.write_note("40_DECISIONS", "decision-ania-private.md", id="decision-ania-private",
+                              type="decision", status="proposed", body="Ania's private task.",
+                              owner_principal="principal:ania", audience=["principal:marcin"])
+        e = self._state_entries()[BACKLOG_ID]
+        self.assertEqual(e["changes"], ["decision:decision-ania-private"])
+
+    def test_a_changed_restricted_record_is_a_change_without_its_content(self):
+        backlog.reconcile(self._as("principal-ania"), "document-ania-backlog")
+        path = self.vault.root / "40_DECISIONS" / "decision-ania-restricted.md"
+        path.write_text(path.read_text().replace("updated: '2026-01-01'", "updated: '2026-12-22'")
+                        .replace("updated: 2026-01-01", "updated: 2026-12-22"))
+        indexer.rebuild(self.config)
+        meta = frontmatter.parse_file(self.vault.root / "30_PROJECTS" / "ania-backlog.md").meta
+        current = backlog.current_inputs(self.config, "principal-ania")
+        e = backlog.assess(self.config, meta, None, None, current, None, viewer="principal-ania")
+        self.assertEqual(e["changes"], ["decision:decision-ania-restricted"])
+        self.assertNotIn("secret body", json.dumps(current))
+
+    def test_verified_states_whose_records_it_covers(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.assertEqual(self._state_entries()[BACKLOG_ID]["covers_principal"], "principal-marcin")
+
+    def test_cli_reconcile_reports_hidden_changes(self):
+        from tests.test_cli_update import run_cli as run_as
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.vault.write_note("40_DECISIONS", "decision-marcin-task.md", id="decision-marcin-task",
+                              type="decision", status="proposed", body="Marcin's task.",
+                              owner_principal="principal:ania", audience=[])
+        indexer.rebuild(self.config)
+        rc, out = run_as(["backlog", "reconcile", BACKLOG_ID], self.vault, acting_principal="principal-marcin")
+        self.assertEqual(rc, 0)
+        self.assertIn("1 record(s) since deleted or no longer visible", out)
+        self.assertNotIn("Nothing had changed", out)
+        self.assertNotIn("decision-marcin-task", out)
 
     def test_assess_names_changes_only_for_the_viewer(self):
         stored = {"handoffs": {}, "projects": {}, "decisions": {"decision-ania-private": "old"}}

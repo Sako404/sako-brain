@@ -232,8 +232,11 @@ def assess(config: Config, meta: dict, updated, newest_handoff, current: dict | 
         return _unknown(through, current_error or "inputs could not be read")
     status, changes = compare(stored, current)
     named, hidden = _visible_changes(config, viewer or config.acting_principal, changes)
+    # What VERIFIED covers: everything the owner can see, nothing else. A
+    # record that left the owner's view since is a change (counted), so it
+    # can never hide behind VERIFIED.
     entry = {"status": status, "basis": "reconciliation", "reconciled_through": through,
-             "changes": named}
+             "changes": named, "covers_principal": _owner_if_private(meta)}
     if hidden:
         entry["changes_not_shown"] = hidden
     return entry
@@ -242,13 +245,18 @@ def assess(config: Config, meta: dict, updated, newest_handoff, current: dict | 
 def _visible_changes(config: Config, principal_id: str, changes: list[str]) -> tuple[list[str], int]:
     """Split `<kind>:<id>` changes into those `principal_id` may see now
     (named) and a count of the rest (gone, or no longer visible)."""
+    from .update import note_paths_snapshot
+
     named, hidden = [], 0
-    for change in changes:
-        note_id = change.split(":", 1)[1]
-        if visibility.visible_note_paths(config, principal_id, note_id):
-            named.append(change)
-        else:
-            hidden += 1
+    if not changes:
+        return named, hidden
+    with note_paths_snapshot(config):      # one vault scan for the whole list, not one per change
+        for change in changes:
+            note_id = change.split(":", 1)[1]
+            if visibility.visible_note_paths(config, principal_id, note_id):
+                named.append(change)
+            else:
+                hidden += 1
     return named, hidden
 
 
