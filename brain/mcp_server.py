@@ -597,6 +597,27 @@ def tool_get_operational_state(config: Config, include_restricted: bool = False,
     return dataclasses.asdict(result)
 
 
+def tool_reconcile_backlog(config: Config, id: str, reviewed: list | None = None,
+                           dry_run: bool = False) -> dict:
+    """Backlog reconciliation (same as `brain backlog reconcile`). First
+    call with dry_run=true: it returns the status and the records changed
+    since the last reconciliation. Read each, bring the backlog document up
+    to date, then call again with reviewed= exactly that list. Refused,
+    with nothing written, when reviewed is missing or differs from the
+    current changes, so a backlog is never marked VERIFIED without the
+    comparison."""
+    from . import backlog
+
+    if dry_run:
+        return backlog.pending(config, id)
+    if reviewed is None:
+        raise backlog.BacklogError("reviewed is required: pass the ids from a dry_run, "
+                                   "after reading them; nothing was modified")
+    result = backlog.reconcile(config, id, reviewed=[str(r) for r in reviewed])
+    result["path"] = str(Path(result["path"]).relative_to(config.brain_root))
+    return result
+
+
 TOOLS = {
     "search_memory": (tool_search_memory, {
         "type": "object",
@@ -835,6 +856,16 @@ TOOLS = {
                            "description": "Id of an older event whose state this one replaces (a problem logged earlier and now fixed) -- marks it superseded so state readers stop reporting it as current"},
         },
         "required": ["title", "valid_from"],
+    }),
+    "reconcile_backlog": (tool_reconcile_backlog, {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "backlog document id (type document, status current, tag backlog)"},
+            "dry_run": {"type": "boolean", "description": "only report status and the records changed since the last reconciliation; writes nothing"},
+            "reviewed": {"type": "array", "items": {"type": "string"},
+                         "description": "the `changes` from a dry_run, after reading each and updating the document; [] when there were none"},
+        },
+        "required": ["id"],
     }),
     "get_operational_state": (tool_get_operational_state, {
         "type": "object",

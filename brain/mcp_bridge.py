@@ -297,6 +297,16 @@ def _t_get_operational_state(a: dict):
     return argv, None
 
 
+def _t_reconcile_backlog(a: dict):
+    argv = ["backlog", "reconcile", a["id"], "--json"]
+    if a.get("dry_run"):
+        return argv + ["--dry-run"], None
+    if a.get("reviewed") is None:
+        raise ValueError("reviewed is required: pass the ids from a dry_run, after reading them")
+    # `--reviewed=` form: an empty list must still reach the guard.
+    return argv + [f"--reviewed={','.join(str(r) for r in a['reviewed'])}"], None
+
+
 def _list_flags(a: dict, key: str) -> list[str]:
     values = a.get(key) or []
     return [f"--{key}", *values] if values else []
@@ -544,6 +554,7 @@ TRANSLATORS = {
     "read_memory": _t_read_memory,
     "list_projects": _t_list_projects,
     "get_operational_state": _t_get_operational_state,
+    "reconcile_backlog": _t_reconcile_backlog,
     "remember": _t_remember,
     "create_memory_note": _t_create_memory_note,
     "file_inbox_note": _t_file_inbox_note,

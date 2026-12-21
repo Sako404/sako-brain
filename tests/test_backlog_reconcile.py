@@ -556,6 +556,102 @@ class TestDamagedReconciliationIsUnknown(BacklogReconcileTestCase):
         import datetime as _dt
         e = backlog.assess(self.config, meta, _dt.date(2099, 12, 31), _dt.date(2026, 1, 1), None, "x")
         self.assertEqual(e["status"], "UNKNOWN")
+class TestReviewedGuardAndMcpTool(BacklogReconcileTestCase):
+    """MCP tool `reconcile_backlog` (2026-12-21): a backlog is never marked
+    VERIFIED without the comparison. The caller must name exactly the
+    changed records it reviewed; anything else writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.reconcile()
+        self.decision("decision-new-task", "proposed", "TASK.")
+        self.handoff("alpha", [session("2026-12-21", next_action="Roll back alpha.")],
+                     updated="2026-12-21")
+        indexer.rebuild(self.config)
+        self.changes = ["handoff:handoff-project-alpha", "decision:decision-new-task"]
+
+    def tool(self, **kw):
+        from brain import mcp_server
+        return mcp_server.tool_reconcile_backlog(self.config, BACKLOG_ID, **kw)
+
+    def test_dry_run_lists_changes_and_writes_nothing(self):
+        before = self.entry()
+        preview = self.tool(dry_run=True)
+        self.assertEqual(preview, {"status": "NEEDS_RECONCILIATION", "changes": self.changes,
+                                   "first": False})
+        self.assertEqual(self.entry()["reconciled_through"], before["reconciled_through"])
+
+    def test_missing_partial_or_extra_reviewed_is_refused(self):
+        for reviewed in (None, [], self.changes[:1], [*self.changes, "project:project-x"]):
+            with self.subTest(reviewed=reviewed):
+                with self.assertRaises(backlog.BacklogError):
+                    self.tool(reviewed=reviewed)
+                self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
+
+    def test_exact_reviewed_list_reconciles(self):
+        result = self.tool(reviewed=list(reversed(self.changes)))
+        self.assertEqual(result["changes"], self.changes)
+        self.assertFalse(result["path"].startswith("/"))
+        self.assertEqual(self.entry()["status"], "VERIFIED")
+
+    def test_a_change_after_the_dry_run_is_refused(self):
+        preview = self.tool(dry_run=True)
+        self.project("alpha", project_body(next_actions="- new action", problems="- slow"))
+        indexer.rebuild(self.config)
+        with self.assertRaises(backlog.BacklogError):
+            self.tool(reviewed=preview["changes"])
+        self.assertEqual(self.entry()["status"], "NEEDS_RECONCILIATION")
+
+    def test_not_a_backlog_document_is_refused_in_dry_run_too(self):
+        from brain import mcp_server
+        with self.assertRaises(backlog.BacklogError):
+            mcp_server.tool_reconcile_backlog(self.config, "decision-done", dry_run=True)
+
+    def test_cli_dry_run_and_reviewed(self):
+        rc, out = run_cli(["backlog", "reconcile", BACKLOG_ID, "--dry-run", "--json"], self.vault)
+        self.assertEqual((rc, json.loads(out)["changes"]), (0, self.changes))
+        rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, "--reviewed=" + self.changes[0]], self.vault)
+        self.assertEqual(rc, 1)
+        rc, _ = run_cli(["backlog", "reconcile", BACKLOG_ID, "--reviewed=" + ",".join(self.changes)],
+                        self.vault)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.entry()["status"], "VERIFIED")
+
+    def test_agent_path_refuses_a_first_or_damaged_reconciliation(self):
+        import re
+        path = self.vault.root / "30_PROJECTS" / "_next-actions.md"
+        text = path.read_text()
+        fresh = re.sub(r"reconciled_inputs:\n(?:  .*\n)*", "", re.sub(r"reconciled_through: .*\n", "", text))
+        for body in (fresh, re.sub(r"reconciled_through: .*\n", "reconciled_through: soon\n", text)):
+            with self.subTest(body=body[:0]):
+                path.write_text(body)
+                indexer.rebuild(self.config)
+                with self.assertRaises(backlog.BacklogError):
+                    self.tool(reviewed=[])
+                self.assertEqual(path.read_text(), body)          # nothing written
+
+    def test_tool_applies_the_same_access_rules(self):
+        from brain import identity, mcp_server
+        identity.create_principal(self.config, display_name="Marcin", role="admin",
+                                  principal_id="principal-marcin")
+        identity.create_principal(self.config, display_name="Ania", principal_id="principal-ania")
+        ania = dataclasses.replace(self.config, acting_principal="principal-ania")
+        for kw in ({"dry_run": True}, {"reviewed": self.changes}):
+            with self.subTest(kw=kw):
+                with self.assertRaises(FileNotFoundError):
+                    mcp_server.tool_reconcile_backlog(ania, BACKLOG_ID, **kw)
+
+    def test_tool_is_a_write_tool_with_a_bridge_translation(self):
+        from brain import mcp_bridge, mcp_server
+        from brain.remote_gateway import scopes
+        self.assertIn("reconcile_backlog", mcp_server.TOOLS)
+        self.assertEqual(scopes.base_scope_for_tool("reconcile_backlog"), scopes.SCOPE_WRITE)
+        tr = mcp_bridge.TRANSLATORS["reconcile_backlog"]
+        self.assertEqual(tr({"id": BACKLOG_ID, "dry_run": True})[0][-1], "--dry-run")
+        self.assertEqual(tr({"id": BACKLOG_ID, "reviewed": []})[0][-1], "--reviewed=")
+        self.assertEqual(tr({"id": BACKLOG_ID, "reviewed": ["a", "b"]})[0][-1], "--reviewed=a,b")
+        with self.assertRaises(ValueError):
+            tr({"id": BACKLOG_ID})
 
 
 if __name__ == "__main__":

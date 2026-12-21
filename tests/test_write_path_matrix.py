@@ -38,6 +38,7 @@ MATRIX = {
     "create_project": (NO_LINK_TEXT, None, None),
     "update_project_status": (NO_LINK_TEXT, None, None),
     "update_project_path": (NO_LINK_TEXT, None, None),
+    "reconcile_backlog": (NO_LINK_TEXT, None, None),
     "file_inbox_note": (NO_LINK_TEXT, None, None),
 }
 

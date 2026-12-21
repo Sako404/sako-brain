@@ -266,45 +266,98 @@ def _visible_changes(config: Config, principal_id: str, changes: list[str]) -> t
     return named, hidden
 
 
-def reconcile(config: Config, note_id: str, principal_id: str | None = None) -> dict:
+def _checked_backlog_note(config: Config, note_id: str, principal_id: str):
+    """(path, note) for a current backlog document the principal owns and
+    no one else reads; refuses otherwise, before any input is read."""
+    from .update import resolve_write_target
+
+    path = resolve_write_target(config, note_id, principal_id, denial_event="note.write.denied")
+    note = frontmatter.parse_file(path)
+    tags = note.meta.get("tags") or []
+    if "backlog" not in tags or note.meta.get("type") != "document" \
+            or note.meta.get("status") != "current":
+        raise BacklogError(f"{note_id} is not a current backlog document "
+                           "(type document, status current, tag backlog); nothing was modified")
+    # Only the owner reconciles, and only a document no one else reads may
+    # hold the ids it covers.
+    try:
+        owner = visibility.is_owner(config, principal_id, note.meta)
+    except visibility.VisibilityError:
+        owner = False
+    if not owner:
+        raise BacklogError(f"only the owner of {note_id} can reconcile it; nothing was modified")
+    if _owner_if_private(note.meta) is None:
+        raise BacklogError(f"{note_id} is shared (audience set): reconciliation data would show "
+                           "its readers records they may not see; nothing was modified")
+    return path, note
+
+
+def _read_inputs(config: Config, principal_id: str) -> dict:
+    try:
+        return current_inputs(config, principal_id)
+    except Exception as exc:  # noqa: BLE001 — the detail may name a record the caller cannot see
+        raise BacklogError(f"the inputs could not be read ({type(exc).__name__}); "
+                           "nothing was modified. `brain doctor` (admin) shows which record.") from None
+
+
+def pending(config: Config, note_id: str, principal_id: str | None = None) -> dict:
+    """What reconciling `note_id` would take in, without writing anything:
+    {"status", "changes", "first"} plus "changes_not_shown" when some
+    changed records are no longer visible. Same checks as reconcile."""
+    principal_id = principal_id or config.acting_principal
+    _, note = _checked_backlog_note(config, note_id, principal_id)
+    if RECONCILED_INPUTS not in note.meta and RECONCILED_THROUGH not in note.meta:
+        return {"status": NEEDS_RECONCILIATION, "changes": [], "first": True}
+    entry = assess(config, note.meta, None, None, _read_inputs(config, principal_id), None,
+                   viewer=principal_id)
+    result = {"status": entry["status"], "changes": entry["changes"], "first": False}
+    for key in ("changes_not_shown", "error"):
+        if key in entry:
+            result[key] = entry[key]
+    return result
+
+
+def reconcile(config: Config, note_id: str, principal_id: str | None = None,
+              reviewed: list[str] | None = None) -> dict:
     """Record that `note_id` (a current backlog document) has been checked
     against everything it summarises, as it stands now. The caller states
     that by running this after reviewing the document; the fingerprints make
     the claim exact: any later change to an input shows up again.
 
+    With `reviewed` (the MCP tool always passes it), the caller names the
+    changed records it read; if that is not exactly the current visible
+    list of changes, nothing is written; and it needs an intact earlier
+    reconciliation to compare with.
+
     Returns {"path", "reconciled_through", "inputs": counts, "changes":
     what this reconciliation took in, relative to the previous one}."""
     from .projectops import project_write_lock
-    from .update import _update_memory_locked, resolve_write_target
+    from .update import _update_memory_locked
 
     principal_id = principal_id or config.acting_principal
     with project_write_lock(config):
-        path = resolve_write_target(config, note_id, principal_id,
-                                    denial_event="note.write.denied")
-        note = frontmatter.parse_file(path)
-        tags = note.meta.get("tags") or []
-        if "backlog" not in tags or note.meta.get("type") != "document" \
-                or note.meta.get("status") != "current":
-            raise BacklogError(f"{note_id} is not a current backlog document "
-                               "(type document, status current, tag backlog); nothing was modified")
-        # Checked before any input is read: only the owner reconciles, and
-        # only a document no one else reads may hold the ids it covers.
-        try:
-            owner = visibility.is_owner(config, principal_id, note.meta)
-        except visibility.VisibilityError:
-            owner = False
-        if not owner:
-            raise BacklogError(f"only the owner of {note_id} can reconcile it; nothing was modified")
-        if _owner_if_private(note.meta) is None:
-            raise BacklogError(f"{note_id} is shared (audience set): reconciliation data would show "
-                               "its readers records they may not see; nothing was modified")
-        try:
-            current = current_inputs(config, principal_id)
-        except Exception as exc:  # noqa: BLE001 — the detail may name a record the caller cannot see
-            raise BacklogError(f"the inputs could not be read ({type(exc).__name__}); "
-                               "nothing was modified. `brain doctor` (admin) shows which record.") from None
+        path, note = _checked_backlog_note(config, note_id, principal_id)
+        current = _read_inputs(config, principal_id)
         previous = note.meta.get(RECONCILED_INPUTS)
         _, taken_in = compare(previous, current) if previous is not None else (None, [])
+        if reviewed is not None:
+            # The agent path (MCP): only a real comparison with an earlier,
+            # intact reconciliation can end in VERIFIED. A first one, or one
+            # over damaged data, is the owner's own `brain backlog reconcile`
+            # after reading the whole document.
+            if previous is None or not _valid_inputs(previous) \
+                    or not _valid_through(note.meta.get(RECONCILED_THROUGH)):
+                raise BacklogError("there is no intact earlier reconciliation to compare with "
+                                   "(first one, or damaged data): the owner runs `brain backlog "
+                                   "reconcile` after reviewing the whole document; nothing was modified")
+            named, _ = _visible_changes(config, principal_id, taken_in)
+            if sorted(set(reviewed)) != sorted(named):
+                missing = sorted(set(named) - set(reviewed))
+                extra = sorted(set(reviewed) - set(named))
+                raise BacklogError(
+                    "reviewed does not match the records changed since the last reconciliation"
+                    f" (not reviewed: {missing or 'none'}; not changed: {extra or 'none'});"
+                    " nothing was modified")
         through = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
         _update_memory_locked(config, note_id,
                               {RECONCILED_THROUGH: through, RECONCILED_INPUTS: current},

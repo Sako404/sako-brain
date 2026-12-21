@@ -29,6 +29,20 @@ command line and configuration format may change between minor versions.
   updated_date`) until its first reconciliation.
 - `backlog` is a WRITE command in the dispatcher's command policy.
 
+### Added
+
+- MCP tool `reconcile_backlog` (also through the bridge; scope
+  `brain.write`). `dry_run: true` returns the status and the records
+  changed since the last reconciliation, writing nothing. Otherwise
+  `reviewed` must be exactly that list, and there must be an intact
+  earlier reconciliation to compare with; anything else is refused with
+  nothing written. CLI: `brain backlog reconcile <id> --dry-run` and
+  `--reviewed=<id>,...`. Same access rules as `reconcile`.
+- `/session-close` and `/handoff`: after significant changes to next
+  actions, unresolved issues or decisions, check with a dry run whether
+  the backlog needs reconciling; never reconcile without reading what it
+  lists.
+
 ### Security (review of PR #93, fixed before any release)
 
 - Reconciliation inputs are only the records the reconciling principal may
