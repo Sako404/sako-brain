@@ -251,6 +251,18 @@ def _update_memory_locked(config: Config, note_id: str, set_fields: dict | None,
                 "with `brain project update --name`. Nothing was modified."
             )
 
+    # Backlog reconciliation data names the records it covers, so it may only
+    # sit in a document its owner alone reads (backlog.py). Sharing such a
+    # document, or handing it to someone else, would show them those ids.
+    if is_sharing_change and ("reconciled_inputs" in note.meta or "reconciled_through" in note.meta):
+        new_owner = set_fields.get("owner_principal", note.meta.get("owner_principal"))
+        new_audience = set_fields.get("audience", note.meta.get("audience"))
+        if new_owner != note.meta.get("owner_principal") or new_audience not in (None, [], ""):
+            raise UpdateError(
+                "this backlog document holds reconciliation data (reconciled_inputs) that names "
+                "records only its owner may see; it cannot be shared or given away. Nothing was "
+                "modified.")
+
     # Nothing reads a `title:` field: Note.title comes from the first heading.
     if "title" in set_fields and set_fields["title"] != note.meta.get("title"):
         raise UpdateError(

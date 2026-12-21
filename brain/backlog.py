@@ -43,7 +43,7 @@ import hashlib
 import json
 import re
 
-from . import frontmatter
+from . import frontmatter, visibility
 from .paths import Config
 
 VERIFIED = "VERIFIED"
@@ -118,10 +118,13 @@ def _project_parts(body: str) -> list[str]:
     return [blocks.get(name, "") for name in PROJECT_SECTIONS]
 
 
-def current_inputs(config: Config) -> dict:
-    """Fingerprints of everything a backlog summarises, read from the index
-    and the notes themselves. Raises on an unreadable index or note: a
-    caller must report that as UNKNOWN, never as in step."""
+def current_inputs(config: Config, principal_id: str) -> dict:
+    """Fingerprints of everything a backlog summarises that `principal_id`
+    may see, decided by visibility.can_view on each record's own live
+    frontmatter (never the index), before anything about the record is
+    read or kept. A record the principal cannot see contributes nothing,
+    not even its id. Raises on an unreadable index or note: a caller must
+    report that as UNKNOWN, never as in step."""
     from .handoff import HANDOFF_TAG
     from .indexer import connect
 
@@ -146,10 +149,12 @@ def current_inputs(config: Config) -> dict:
             kind, parts_of = "decisions", lambda body: [body]
         else:
             continue
+        note = frontmatter.parse_file(config.brain_root / row["path"])
+        if not visibility.can_view_note(config, principal_id, note):
+            continue
         if (row["sensitivity"] or "normal") == "restricted":
             inputs[kind][row["id"]] = f"restricted:{row['updated'] or ''}"
             continue
-        note = frontmatter.parse_file(config.brain_root / row["path"])
         value = _fingerprint(parts_of(note.body))
         if value is not None:
             inputs[kind][row["id"]] = value
@@ -170,28 +175,81 @@ def compare(stored, current: dict) -> tuple[str, list[str]]:
     return (NEEDS_RECONCILIATION if changes else VERIFIED), changes
 
 
+def _owner_if_private(meta: dict) -> str | None:
+    """The owner of a backlog document that only its owner can read, else
+    None. Reconciliation data names the records it covers, so it may live
+    only in a document no one but the reconciling owner reads."""
+    try:
+        owner, audience = visibility.owner_and_audience(meta)
+    except visibility.VisibilityError:
+        return None
+    return None if audience else owner
+
+
+def _valid_through(value) -> bool:
+    try:
+        dt.datetime.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return bool(value)
+
+
+def _valid_inputs(stored) -> bool:
+    return isinstance(stored, dict) and all(
+        isinstance(stored.get(k, {}), dict)
+        and all(isinstance(i, str) and isinstance(v, str) for i, v in (stored.get(k) or {}).items())
+        for k in KINDS)
+
+
+def _unknown(through: str, error: str) -> dict:
+    return {"status": UNKNOWN, "basis": "reconciliation", "reconciled_through": through,
+            "changes": [], "error": error}
+
+
 def assess(config: Config, meta: dict, updated, newest_handoff, current: dict | None,
-           current_error: str | None) -> dict:
+           current_error: str | None, viewer: str | None = None) -> dict:
     """The status fields `brain state` adds to one backlog entry. A document
-    never reconciled keeps the earlier rule (older than the newest handoff),
-    marked `basis: updated_date`, so existing vaults behave as before until
-    their first reconciliation."""
-    through = str(meta.get(RECONCILED_THROUGH) or "")
+    with no reconciliation marker at all keeps the earlier rule (older than
+    the newest handoff), marked `basis: updated_date`. Any marker present
+    but incomplete or damaged (either field missing, null or malformed) is
+    UNKNOWN, never the date rule and never VERIFIED. `current` must be
+    current_inputs() for the document's owner. Changes are named only for
+    records `viewer` (default: the acting principal) can see now; the rest
+    are only counted."""
+    through_raw = meta.get(RECONCILED_THROUGH)
     stored = meta.get(RECONCILED_INPUTS)
-    if stored is None:
+    if RECONCILED_THROUGH not in meta and RECONCILED_INPUTS not in meta:
         stale = bool(newest_handoff and (updated is None or updated < newest_handoff))
         status = NEEDS_RECONCILIATION if stale else VERIFIED
-        return {"status": status, "basis": "updated_date", "reconciled_through": through,
+        return {"status": status, "basis": "updated_date", "reconciled_through": "",
                 "changes": []}
+    through = str(through_raw or "")
+    if not _valid_through(through_raw) or not _valid_inputs(stored):
+        return _unknown(through, "stored reconciliation data is incomplete or damaged")
+    if _owner_if_private(meta) is None:
+        return _unknown(through, "reconciliation data in a shared backlog document is not used")
     if current is None:
-        return {"status": UNKNOWN, "basis": "reconciliation", "reconciled_through": through,
-                "changes": [], "error": current_error or "inputs could not be read"}
+        return _unknown(through, current_error or "inputs could not be read")
     status, changes = compare(stored, current)
+    named, hidden = _visible_changes(config, viewer or config.acting_principal, changes)
     entry = {"status": status, "basis": "reconciliation", "reconciled_through": through,
-             "changes": changes}
-    if status == UNKNOWN:
-        entry["error"] = "stored reconciliation data is damaged"
+             "changes": named}
+    if hidden:
+        entry["changes_not_shown"] = hidden
     return entry
+
+
+def _visible_changes(config: Config, principal_id: str, changes: list[str]) -> tuple[list[str], int]:
+    """Split `<kind>:<id>` changes into those `principal_id` may see now
+    (named) and a count of the rest (gone, or no longer visible)."""
+    named, hidden = [], 0
+    for change in changes:
+        note_id = change.split(":", 1)[1]
+        if visibility.visible_note_paths(config, principal_id, note_id):
+            named.append(change)
+        else:
+            hidden += 1
+    return named, hidden
 
 
 def reconcile(config: Config, note_id: str, principal_id: str | None = None) -> dict:
@@ -205,8 +263,9 @@ def reconcile(config: Config, note_id: str, principal_id: str | None = None) -> 
     from .projectops import project_write_lock
     from .update import _update_memory_locked, resolve_write_target
 
+    principal_id = principal_id or config.acting_principal
     with project_write_lock(config):
-        path = resolve_write_target(config, note_id, principal_id or config.acting_principal,
+        path = resolve_write_target(config, note_id, principal_id,
                                     denial_event="note.write.denied")
         note = frontmatter.parse_file(path)
         tags = note.meta.get("tags") or []
@@ -214,13 +273,32 @@ def reconcile(config: Config, note_id: str, principal_id: str | None = None) -> 
                 or note.meta.get("status") != "current":
             raise BacklogError(f"{note_id} is not a current backlog document "
                                "(type document, status current, tag backlog); nothing was modified")
-        current = current_inputs(config)
+        # Checked before any input is read: only the owner reconciles, and
+        # only a document no one else reads may hold the ids it covers.
+        try:
+            owner = visibility.is_owner(config, principal_id, note.meta)
+        except visibility.VisibilityError:
+            owner = False
+        if not owner:
+            raise BacklogError(f"only the owner of {note_id} can reconcile it; nothing was modified")
+        if _owner_if_private(note.meta) is None:
+            raise BacklogError(f"{note_id} is shared (audience set): reconciliation data would show "
+                               "its readers records they may not see; nothing was modified")
+        try:
+            current = current_inputs(config, principal_id)
+        except Exception as exc:  # noqa: BLE001 — the detail may name a record the caller cannot see
+            raise BacklogError(f"the inputs could not be read ({type(exc).__name__}); "
+                               "nothing was modified. `brain doctor` (admin) shows which record.") from None
         previous = note.meta.get(RECONCILED_INPUTS)
         _, taken_in = compare(previous, current) if previous is not None else (None, [])
         through = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
         _update_memory_locked(config, note_id,
                               {RECONCILED_THROUGH: through, RECONCILED_INPUTS: current},
                               None, principal_id)
-    return {"path": str(path), "reconciled_through": through,
-            "inputs": {kind: len(current[kind]) for kind in KINDS},
-            "changes": taken_in, "first": previous is None}
+    named, hidden = _visible_changes(config, principal_id, taken_in)
+    result = {"path": str(path), "reconciled_through": through,
+              "inputs": {kind: len(current[kind]) for kind in KINDS},
+              "changes": named, "first": previous is None}
+    if hidden:
+        result["changes_not_shown"] = hidden
+    return result

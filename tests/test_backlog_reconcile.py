@@ -213,7 +213,8 @@ class TestNothingHidden(BacklogReconcileTestCase):
             result = state.get_operational_state(self.config)
         e = result.backlog.entries[0]
         self.assertEqual((e["status"], e["stale"]), ("UNKNOWN", True))
-        self.assertIn("disk gone", e["error"])
+        self.assertIn("OSError", e["error"])
+        self.assertNotIn("disk gone", e["error"])   # details may name a record the caller cannot see
         self.assertTrue(result.sources["backlog"].ok)
 
     def test_reconcile_refuses_a_document_that_is_not_a_backlog(self):
@@ -256,6 +257,220 @@ class TestCompatibility(BacklogReconcileTestCase):
     def test_cli_reconcile_refusal_exits_nonzero(self):
         rc, _ = run_cli(["backlog", "reconcile", "decision-done"], self.vault)
         self.assertEqual(rc, 1)
+
+
+# ---- review of PR #93 (2026-12-21): access control and damaged metadata ----
+
+class TestAccessControl(unittest.TestCase):
+    """P1: reconciliation inputs are only records the reconciling owner may
+    see (visibility.can_view on live frontmatter); their ids and
+    fingerprints never reach a document, CLI output, MCP result or `brain
+    state` that another principal reads."""
+
+    def setUp(self):
+        from brain import identity
+        self.vault = TempVault()
+        self.config = self.vault.config()
+        identity.create_principal(self.config, display_name="Marcin", role="admin",
+                                  principal_id="principal-marcin")
+        identity.create_principal(self.config, display_name="Ania", principal_id="principal-ania")
+        w = self.vault.write_note
+        w("30_PROJECTS", "_next-actions.md", id=BACKLOG_ID, type="document", status="current",
+          updated="2026-12-20", tags=["backlog"], body="1.\n",
+          owner_principal="principal:marcin", audience=[])
+        w("30_PROJECTS", "ania-backlog.md", id="document-ania-backlog", type="document",
+          status="current", updated="2026-12-20", tags=["backlog"], body="1.\n",
+          owner_principal="principal:ania", audience=[])
+        w("30_PROJECTS", "shared-backlog.md", id="document-shared-backlog", type="document",
+          status="current", updated="2026-12-20", tags=["backlog"], body="1.\n",
+          owner_principal="principal:marcin", audience=["principal:ania"])
+        w("40_DECISIONS", "decision-marcin-task.md", id="decision-marcin-task", type="decision",
+          status="proposed", body="Marcin's task.", owner_principal="principal:marcin", audience=[])
+        w("40_DECISIONS", "decision-ania-private.md", id="decision-ania-private", type="decision",
+          status="proposed", body="Ania's private task.", owner_principal="principal:ania", audience=[])
+        w("40_DECISIONS", "decision-ania-restricted.md", id="decision-ania-restricted",
+          type="decision", status="proposed", body="secret body",
+          owner_principal="principal:ania", audience=[])
+        self._restrict("40_DECISIONS/decision-ania-restricted.md")
+        w("30_PROJECTS/ACTIVE", "project-zeta-handoff.md", id="handoff-project-zeta",
+          type="document", status="current", updated=LATER, tags=["handoff"],
+          projects=["project-zeta"], body=session("2099-01-01", next_action="Ania's plan."),
+          owner_principal="principal:ania", audience=[])
+        indexer.rebuild(self.config)
+
+    def tearDown(self):
+        self.vault.cleanup()
+
+    def _restrict(self, rel):
+        path = self.vault.root / rel
+        text = path.read_text()
+        self.assertIn("sensitivity: normal", text)
+        path.write_text(text.replace("sensitivity: normal", "sensitivity: restricted", 1))
+
+    def _as(self, principal):
+        return dataclasses.replace(self.config, acting_principal=principal)
+
+    def _raw(self, rel):
+        return (self.vault.root / rel).read_text()
+
+    def _state_entries(self, principal="principal-marcin"):
+        indexer.rebuild(self.config)
+        return {e["id"]: e for e in state.get_operational_state(self._as(principal)).backlog.entries}
+
+    def test_inputs_hold_only_records_the_principal_can_see(self):
+        marcin = backlog.current_inputs(self.config, "principal-marcin")["decisions"]
+        ania = backlog.current_inputs(self.config, "principal-ania")["decisions"]
+        self.assertEqual(set(marcin), {"decision-marcin-task"})
+        self.assertEqual(set(ania), {"decision-ania-private", "decision-ania-restricted"})
+        self.assertTrue(ania["decision-ania-restricted"].startswith("restricted:"))
+        self.assertNotIn("handoff-project-zeta", backlog.current_inputs(self.config, "principal-marcin")["handoffs"])
+
+    def test_reconcile_stores_no_id_of_another_principals_records(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        raw = self._raw("30_PROJECTS/_next-actions.md")
+        for hidden in ("decision-ania-private", "decision-ania-restricted", "handoff-project-zeta"):
+            self.assertNotIn(hidden, raw)
+        self.assertIn("decision-marcin-task", raw)
+        backlog.reconcile(self._as("principal-ania"), "document-ania-backlog")
+        raw = self._raw("30_PROJECTS/ania-backlog.md")
+        self.assertNotIn("decision-marcin-task", raw)
+        self.assertNotIn("secret body", raw)
+
+    def test_non_owner_and_shared_documents_are_refused_before_reading_inputs(self):
+        with patch.object(backlog, "current_inputs", side_effect=AssertionError("read")):
+            with self.assertRaises(FileNotFoundError):       # not visible to her at all
+                backlog.reconcile(self._as("principal-ania"), BACKLOG_ID)
+            with self.assertRaises(backlog.BacklogError):     # visible, not hers
+                backlog.reconcile(self._as("principal-ania"), "document-shared-backlog")
+            with self.assertRaises(backlog.BacklogError):     # his, but shared
+                backlog.reconcile(self._as("principal-marcin"), "document-shared-backlog")
+        self.assertNotIn("reconciled_inputs", self._raw("30_PROJECTS/shared-backlog.md"))
+
+    def test_cli_refusal_for_another_principal_names_nothing(self):
+        from tests.test_cli_update import run_cli as run_as
+        rc, out = run_as(["backlog", "reconcile", "document-ania-backlog", "--json"], self.vault,
+                         acting_principal="principal-marcin")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("decision-ania", out)
+
+    def test_state_lists_only_visible_backlogs_and_their_visible_changes(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        backlog.reconcile(self._as("principal-ania"), "document-ania-backlog")
+        self.vault.write_note("40_DECISIONS", "decision-ania-private.md", id="decision-ania-private",
+                              type="decision", status="proposed", body="Changed.",
+                              owner_principal="principal:ania", audience=[])
+        entries = self._state_entries()
+        self.assertNotIn("document-ania-backlog", entries)
+        self.assertEqual(entries[BACKLOG_ID]["status"], "VERIFIED")
+        self.assertNotIn("decision-ania", json.dumps(entries))
+
+    def test_another_principals_handoff_date_does_not_move_the_date_rule(self):
+        entries = self._state_entries()
+        self.assertEqual(entries[BACKLOG_ID]["basis"], "updated_date")
+        self.assertFalse(entries[BACKLOG_ID]["stale"])
+
+    def test_hand_written_data_in_a_shared_document_is_unknown_and_names_nothing(self):
+        path = self.vault.root / "30_PROJECTS" / "shared-backlog.md"
+        path.write_text(path.read_text().replace(
+            "tags:", "reconciled_through: '2026-12-21T00:00:00+00:00'\n"
+                     "reconciled_inputs:\n  decisions:\n    decision-gone: abc\ntags:", 1))
+        e = self._state_entries()["document-shared-backlog"]
+        self.assertEqual((e["status"], e["stale"], e["changes"]), ("UNKNOWN", True, []))
+
+    def test_a_record_no_longer_visible_is_counted_not_named(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.vault.write_note("40_DECISIONS", "decision-marcin-task.md", id="decision-marcin-task",
+                              type="decision", status="proposed", body="Marcin's task.",
+                              owner_principal="principal:ania", audience=[])
+        e = self._state_entries()[BACKLOG_ID]
+        self.assertEqual((e["status"], e["changes"], e["changes_not_shown"]),
+                         ("NEEDS_RECONCILIATION", [], 1))
+
+    def test_a_reconciled_document_cannot_be_shared_or_given_away(self):
+        backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        for fields in ({"audience": ["principal:ania"]}, {"owner_principal": "principal:ania"}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(update.UpdateError):
+                    update.update_memory(self._as("principal-marcin"), BACKLOG_ID, set_fields=fields)
+        self.assertIn("audience: []", self._raw("30_PROJECTS/_next-actions.md"))
+        update.update_memory(self._as("principal-marcin"), BACKLOG_ID, set_fields={"audience": []})
+
+    def test_an_unreadable_record_of_another_principal_is_not_named_in_errors(self):
+        (self.vault.root / "40_DECISIONS" / "decision-ania-private.md").write_text("---\n: [\n---\n")
+        with self.assertRaises(backlog.BacklogError) as caught:
+            backlog.reconcile(self._as("principal-marcin"), BACKLOG_ID)
+        self.assertNotIn("ania", str(caught.exception))
+        self.assertNotIn("reconciled_inputs", self._raw("30_PROJECTS/_next-actions.md"))
+
+    def test_assess_names_changes_only_for_the_viewer(self):
+        stored = {"handoffs": {}, "projects": {}, "decisions": {"decision-ania-private": "old"}}
+        meta = {"reconciled_through": "2026-12-21T00:00:00+00:00", "reconciled_inputs": stored,
+                "owner_principal": "principal:ania", "audience": []}
+        current = backlog.current_inputs(self.config, "principal-ania")
+        for viewer, named in (("principal-ania", True), ("principal-marcin", False)):
+            e = backlog.assess(self.config, meta, None, None, current, None, viewer=viewer)
+            self.assertEqual("decision:decision-ania-private" in e["changes"], named)
+
+
+class TestDamagedReconciliationIsUnknown(BacklogReconcileTestCase):
+    """P2: once a reconciliation marker exists, missing, null or malformed
+    data is UNKNOWN; never the date rule, never VERIFIED."""
+
+    def _set(self, text_from, text_to):
+        path = self.vault.root / "30_PROJECTS" / "_next-actions.md"
+        body = path.read_text()
+        self.assertIn(text_from, body)
+        path.write_text(body.replace(text_from, text_to, 1))
+
+    def _assert_unknown(self):
+        e = self.entry()
+        self.assertEqual((e["status"], e["stale"], e["basis"]), ("UNKNOWN", True, "reconciliation"))
+
+    def _reconciled_text(self):
+        self.reconcile()
+        return (self.vault.root / "30_PROJECTS" / "_next-actions.md").read_text()
+
+    def _strip_inputs(self, text):
+        import re
+        return re.sub(r"reconciled_inputs:\n(?:  .*\n)*", "", text)
+
+    def test_inputs_deleted_through_kept(self):
+        text = self._reconciled_text()
+        (self.vault.root / "30_PROJECTS" / "_next-actions.md").write_text(self._strip_inputs(text))
+        self._assert_unknown()
+
+    def test_inputs_null(self):
+        text = self._reconciled_text()
+        (self.vault.root / "30_PROJECTS" / "_next-actions.md").write_text(
+            self._strip_inputs(text).replace("reconciled_through:", "reconciled_inputs: null\nreconciled_through:", 1))
+        self._assert_unknown()
+
+    def test_through_deleted_inputs_kept(self):
+        import re
+        text = self._reconciled_text()
+        (self.vault.root / "30_PROJECTS" / "_next-actions.md").write_text(
+            re.sub(r"reconciled_through: .*\n", "", text))
+        self._assert_unknown()
+
+    def test_through_malformed(self):
+        import re
+        text = self._reconciled_text()
+        (self.vault.root / "30_PROJECTS" / "_next-actions.md").write_text(
+            re.sub(r"reconciled_through: .*\n", "reconciled_through: yesterday\n", text))
+        self._assert_unknown()
+
+    def test_fingerprint_not_a_string(self):
+        meta = {"reconciled_through": "2026-12-21T00:00:00+00:00",
+                "reconciled_inputs": {"decisions": {"decision-open-task": 5}}}
+        e = backlog.assess(self.config, meta, None, None, {"handoffs": {}, "projects": {}, "decisions": {}}, None)
+        self.assertEqual(e["status"], "UNKNOWN")
+
+    def test_damaged_even_when_the_date_rule_would_say_verified(self):
+        meta = {"reconciled_through": "2026-12-21T00:00:00+00:00", "reconciled_inputs": None,
+                "updated": "2099-12-31"}
+        import datetime as _dt
+        e = backlog.assess(self.config, meta, _dt.date(2099, 12, 31), _dt.date(2026, 1, 1), None, "x")
+        self.assertEqual(e["status"], "UNKNOWN")
 
 
 if __name__ == "__main__":
