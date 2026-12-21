@@ -59,6 +59,20 @@ direct file edit, never a new `brain` capability:
   `--append-text` mechanism; per this vault's append-only discipline,
   correct by annotation, never rewrite an old row to look like it was
   always accurate.
+- **Next actions, unresolved issues or decisions changed significantly
+  this session** (in a handoff, a project record, or a decision created,
+  decided or superseded) → check whether the backlog needs reconciling:
+  `brain backlog reconcile <backlog-id> --dry-run` (MCP:
+  `reconcile_backlog` with `dry_run: true`). It lists the records that
+  changed since the last reconciliation. Read each, bring the backlog
+  document up to date with a dated append, then reconcile with exactly
+  that list and the dry run's digest: `--reviewed=<id>,<id>
+  --inputs-digest=<digest>` (MCP: `reviewed`, `inputs_digest`). If it is
+  refused because something changed since, run the dry run again. Never
+  reconcile to clear the status without that comparison. A first
+  reconciliation, one over damaged data (`UNKNOWN`), or one where changed
+  records are no longer visible is the owner's own call after reading the
+  whole document: say so in the closing report instead.
 - **A problem logged as a timeline event is now fixed** (in this session
   or earlier) → `brain timeline add --supersedes <old-event-id> ...` with
   what was done and how it was verified. A line in the handoff or a

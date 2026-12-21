@@ -1501,8 +1501,23 @@ def cmd_memory_reject(config: Config, args) -> int:
 
 def cmd_backlog_reconcile(config: Config, args) -> int:
     from . import backlog
+    reviewed = None if args.reviewed is None else [r for r in args.reviewed.split(",") if r.strip()]
     try:
-        result = backlog.reconcile(config, args.id)
+        if args.dry_run:
+            preview = backlog.pending(config, args.id)
+            if args.json:
+                print(json.dumps(preview, indent=2, ensure_ascii=False))
+            else:
+                print(f"{args.id}: {preview['status']}" + (" (never reconciled)" if preview["first"] else ""))
+                for change in preview["changes"]:
+                    print(f"  {change}")
+                if preview.get("changes_not_shown"):
+                    print(f"  and {preview['changes_not_shown']} record(s) deleted or not visible to you")
+                if preview.get("inputs_digest"):
+                    print(f"inputs_digest {preview['inputs_digest']}")
+            return 0
+        result = backlog.reconcile(config, args.id, reviewed=reviewed,
+                                   expected_digest=args.inputs_digest or None)
     except (FileNotFoundError, update_mod.UpdateError, backlog.BacklogError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -2235,6 +2250,13 @@ def build_parser() -> argparse.ArgumentParser:
              "reviewing and updating the document, not instead of it")
     p_backlog_rec.add_argument("id", help="Backlog document id (tag backlog, status current)")
     p_backlog_rec.add_argument("--json", action="store_true", help="Emit JSON on stdout")
+    p_backlog_rec.add_argument("--dry-run", action="store_true",
+                               help="Only show the status and the records changed since the last reconciliation")
+    p_backlog_rec.add_argument("--reviewed", default=None,
+                               help="Comma-separated ids of the changed records you reviewed; "
+                                    "refused unless it is exactly the current list (use \"\" for none)")
+    p_backlog_rec.add_argument("--inputs-digest", default=None,
+                               help="With --reviewed: the inputs_digest from the dry run; refused if anything changed since")
 
     p_handoff = sub.add_parser("handoff", help="Project session handoff — write / show / list")
     handoff_sub = p_handoff.add_subparsers(dest="handoff_command", required=True)

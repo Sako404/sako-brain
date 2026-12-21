@@ -217,6 +217,7 @@ class TestTranslatorsPreferJsonOverTextParsing(unittest.TestCase):
         "list_queued_memory": {},
         "accept_queued_memory": {"id": "mem-x"},
         "reject_queued_memory": {"id": "mem-x"},
+        "reconcile_backlog": {"id": "x", "dry_run": True},
     }
 
     def test_every_non_exempt_translator_argv_includes_json(self):
